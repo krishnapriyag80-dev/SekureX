@@ -8,13 +8,11 @@
  */
 
 export const DEFAULT_RELAY_POOL = [
-  "https://node1.sekurex.net",
-  "https://node2.sekurex.net",
-  "http://localhost:8000", // local dev fallback
+  "https://sekurex.onrender.com",
 ];
 
 const POOL_STORAGE_KEY = "sekurex_relay_pool_nodes";
-const FAILOVER_TIMEOUT_MS = 800;
+const FAILOVER_TIMEOUT_MS = 15000;
 
 export class RelayPoolManager {
   constructor(defaultNodes = DEFAULT_RELAY_POOL) {
@@ -33,7 +31,11 @@ export class RelayPoolManager {
         if (stored) {
           const parsed = JSON.parse(stored);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.map((n) => n.replace(/\/+$/, ""));
+            const cleaned = parsed.map((n) => n.replace(/\/+$/, ""));
+            const hasLegacyPlaceholder = cleaned.some((n) => n.includes("sekurex.net"));
+            if (!hasLegacyPlaceholder) {
+              return cleaned;
+            }
           }
         }
       }
@@ -77,7 +79,7 @@ export class RelayPoolManager {
     const start = performance.now();
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
+      const timeout = setTimeout(() => controller.abort(), 10000);
       const res = await fetch(healthUrl, { signal: controller.signal });
       clearTimeout(timeout);
       const latency = Math.round(performance.now() - start);
@@ -179,7 +181,7 @@ export class RelayPoolManager {
     const promises = candidateNodes.map(async (node) => {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 1200);
+        const timeout = setTimeout(() => controller.abort(), 15000);
         const res = await fetch(`${node}/api/v2/blind/deposit`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },

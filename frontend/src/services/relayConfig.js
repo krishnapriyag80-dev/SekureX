@@ -1,8 +1,8 @@
-﻿// Centralized Relay Configuration & Network Mode Switcher
+// Centralized Relay Configuration & Network Mode Switcher
 import { DEFAULT_RELAY_POOL, relayPool } from "./relayPool.js";
 
 export const DEFAULT_PUBLIC_RELAY = DEFAULT_RELAY_POOL[0];
-export const DEFAULT_HOTSPOT_RELAY = "http://192.168.10.80:8000";
+export const DEFAULT_HOTSPOT_RELAY = "http://192.168.10.61:8000";
 
 const MODE_KEY = "sekurex_network_mode";
 const CUSTOM_URL_KEY = "sekurex_custom_relay_url";
@@ -23,7 +23,7 @@ export function getNetworkMode() {
       return saved;
     }
   } catch {}
-  return "swarm";
+  return "internet";
 }
 
 export function setNetworkMode(mode, customUrl = "") {
@@ -55,16 +55,11 @@ export function getRelayBaseUrl() {
   const mode = getNetworkMode();
 
   // 2. Custom User-Defined URL
-  if (custom && (mode === "custom" || isNativeMobileApp())) {
+  if (custom && mode === "custom") {
     return custom.replace(/\/+$/, "");
   }
 
-  // 3. Native mobile app default
-  if (isNativeMobileApp()) {
-    return custom ? custom.replace(/\/+$/, "") : DEFAULT_HOTSPOT_RELAY;
-  }
-
-  // 4. Local Hotspot / Wi-Fi Mesh Mode
+  // 3. Local Hotspot / Wi-Fi Mesh Mode
   if (mode === "hotspot") {
     if (typeof window !== "undefined" && window.location) {
       if (
@@ -78,20 +73,8 @@ export function getRelayBaseUrl() {
     return DEFAULT_HOTSPOT_RELAY;
   }
 
-  // 5. Browser / Electron local node fallback
-  if (typeof window !== "undefined" && window.location) {
-    if (window.location.protocol === "file:" || !!window.electronAPI?.isElectron) {
-      return "http://localhost:8000";
-    }
-    if (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
-      return `http://${window.location.hostname}:8000`;
-    }
-    if (window.location.port === "5173") {
-      return "http://localhost:8000";
-    }
-  }
-
-  return "http://localhost:8000";
+  // 4. Default Global Cloud Relay (Web, Electron Desktop, and Android APK)
+  return DEFAULT_PUBLIC_RELAY;
 }
 
 export function getRelayWsUrl(queueId) {
