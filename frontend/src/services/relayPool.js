@@ -12,7 +12,7 @@ export const DEFAULT_RELAY_POOL = [
 ];
 
 const POOL_STORAGE_KEY = "sekurex_relay_pool_nodes";
-const FAILOVER_TIMEOUT_MS = 15000;
+const FAILOVER_TIMEOUT_MS = 45000;
 
 export class RelayPoolManager {
   constructor(defaultNodes = DEFAULT_RELAY_POOL) {
@@ -79,7 +79,7 @@ export class RelayPoolManager {
     const start = performance.now();
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
+      const timeout = setTimeout(() => controller.abort(), 25000);
       const res = await fetch(healthUrl, { signal: controller.signal });
       clearTimeout(timeout);
       const latency = Math.round(performance.now() - start);
@@ -181,7 +181,7 @@ export class RelayPoolManager {
     const promises = candidateNodes.map(async (node) => {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 15000);
+        const timeout = setTimeout(() => controller.abort(), 45000);
         const res = await fetch(`${node}/api/v2/blind/deposit`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },

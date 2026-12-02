@@ -154,6 +154,9 @@ export default function SekurexMessenger({
   const defaultSovereignId = currentUser?.sovereignId || (currentUser?.publicKeyBytes
     ? `sek${bufferToHex(currentUser.publicKeyBytes.subarray(0, 10))}`
     : "sek141004da6f1b3959bc07a");
+  const myPublicKeyHex = currentUser?.publicKeyHex || (currentUser?.publicKeyBytes
+    ? bufferToHex(currentUser.publicKeyBytes)
+    : "");
   const myQueueId = currentUser?.queueId || (currentUser?.publicKeyBytes
     ? deriveQueueId(currentUser.publicKeyBytes)
     : (currentUser?.publicKeyHex ? deriveQueueId(currentUser.publicKeyHex) : deriveQueueId(defaultSovereignId)));
@@ -410,6 +413,7 @@ export default function SekurexMessenger({
   const [replayDetectedCount, setReplayDetectedCount] = useState(0);
   const processedEnvelopesRef = useRef(new Set());
   const videoRef = useRef(null);
+  const qrImageInputRef = useRef(null);
   const chatScrollRef = useRef(null);
 
   // Auto-fetch registered network peers on the local relay
@@ -430,20 +434,26 @@ export default function SekurexMessenger({
     fetchNetworkPeers();
   }, [defaultSovereignId]);
 
-  // Live Dual-Relay Real-Time WebSocket Stream (< 50ms Delivery)
+  // Live Dual-Relay Real-Time WebSocket Stream (< 50ms Delivery) with Auto-Reconnect
   useEffect(() => {
     let ws;
     let heartbeatTimer;
-    try {
-      const wsUrl = getRelayWsUrl(myQueueId);
-      ws = new WebSocket(wsUrl);
+    let reconnectTimer;
+    let unmounted = false;
 
-      ws.onopen = () => {
-        setWsConnected(true);
-        heartbeatTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) ws.send("ping");
-        }, 15000);
-      };
+    const connectWs = () => {
+      if (unmounted || !myQueueId) return;
+      try {
+        const wsUrl = getRelayWsUrl(myQueueId);
+        ws = new WebSocket(wsUrl);
+
+        ws.onopen = () => {
+          setWsConnected(true);
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+          }, 15000);
+        };
 
       ws.onmessage = async (event) => {
         try {
@@ -597,11 +607,23 @@ export default function SekurexMessenger({
         }
       };
 
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
-    } catch {
-      setWsConnected(false);
-    }
+        ws.onclose = () => {
+          setWsConnected(false);
+          clearInterval(heartbeatTimer);
+          if (!unmounted) {
+            reconnectTimer = setTimeout(connectWs, 3000);
+          }
+        };
+        ws.onerror = () => setWsConnected(false);
+      } catch {
+        setWsConnected(false);
+        if (!unmounted) {
+          reconnectTimer = setTimeout(connectWs, 3000);
+        }
+      }
+    };
+
+    connectWs();
 
     // Fetch live dual-relay mesh status
     fetch(`${getBaseUrl()}/api/relay/status`)
@@ -610,7 +632,9 @@ export default function SekurexMessenger({
       .catch(() => {});
 
     return () => {
+      unmounted = true;
       clearInterval(heartbeatTimer);
+      clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
   }, [myQueueId]);
@@ -1266,7 +1290,7 @@ export default function SekurexMessenger({
       isOutgoing: true,
       text: textToSend,
       time: timeStr,
-      status: "delivered",
+      status: "sending",
       replyTo: replySnapshot,
       attachment: payloadOverride?.attachment || null,
       voiceNote: payloadOverride?.voiceNote || null,
@@ -1359,7 +1383,13 @@ export default function SekurexMessenger({
 
         if (!peerPkBase64) {
           console.error("Peer public key not found.");
-          alert(`Unable to send: 32-Byte Public Key for ${currentSession.name || currentSession.sovereignId} is not available. Please pair by scanning or pasting their key.`);
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [currentSessionId]: (prev[currentSessionId] || []).map((m) =>
+              m.id === msgId ? { ...m, status: "failed" } : m
+            )
+          }));
+          alert(`Unable to send: 32-Byte Public Key for ${currentSession.name || currentSession.sovereignId} is missing. Delete this chat and re-add using their 64-character Session ID or QR code.`);
           return;
         }
 
@@ -1388,26 +1418,25 @@ export default function SekurexMessenger({
         payloadCiphertextHex = encrypted.payload_ciphertext;
         sha256Digest = encrypted.meta?.sha256Hash || "";
 
-        // Multi-Node Swarm Dispatch with 800ms Failover
+        // Multi-Node Swarm Dispatch (await real cloud delivery)
         const targetQueueId = encrypted.queue_id || deriveQueueId(recipientTarget.publicKeyBytes || recipientTarget.publicKey);
-        relayPool.depositEnvelope(targetQueueId, encrypted.cipher_blob)
-          .catch((poolErr) => {
-            console.warn("Relay swarm pool dispatch warning:", poolErr);
-            // Fallback to local ingress endpoint
-            fetch(`${getBaseUrl()}/api/ingress/dispatch`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                recipient_id: currentSession.sovereignId,
-                sender_id: defaultSovereignId,
-                kem_ciphertext: kemCiphertextHex,
-                nonce: nonceHex,
-                payload_ciphertext: payloadCiphertextHex,
-                timestamp: now.toISOString(),
-                on_chain_digest: sha256Digest
-              })
-            }).catch((err) => console.warn("Relay ingress dispatch notice:", err));
+        let deliveryConfirmed = false;
+        try {
+          const depositRes = await relayPool.depositEnvelope(targetQueueId, encrypted.cipher_blob);
+          deliveryConfirmed = !!depositRes?.success;
+        } catch (poolErr) {
+          console.warn("Relay swarm pool dispatch warning:", poolErr);
+          const directRes = await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              queue_id: targetQueueId,
+              cipher_blob: encrypted.cipher_blob,
+              ttl: 86400
+            })
           });
+          deliveryConfirmed = directRes.ok;
+        }
 
         // Background non-blocking smart contract logging (with 2.5s timeout)
         try {
@@ -1430,6 +1459,7 @@ export default function SekurexMessenger({
               m.id === msgId
                 ? {
                     ...m,
+                    status: deliveryConfirmed ? "delivered" : "failed",
                     meta: {
                       ...m.meta,
                       kem_ciphertext: kemCiphertextHex,
@@ -1444,7 +1474,13 @@ export default function SekurexMessenger({
           };
         });
       } catch (e) {
-        console.warn("Background client encryption notice:", e);
+        console.error("Message encryption or relay dispatch failed:", e);
+        setMessagesBySession((prev) => ({
+          ...prev,
+          [currentSessionId]: (prev[currentSessionId] || []).map((m) =>
+            m.id === msgId ? { ...m, status: "failed" } : m
+          )
+        }));
       }
     })();
   };
@@ -1780,22 +1816,113 @@ export default function SekurexMessenger({
     setCameraActive(false);
   }, []);
 
+  // Shared out-of-band pairing helper (64-hex Curve25519 key or Base64 key)
+  const pairPeerSession = useCallback(async (rawInput, optionalName = "") => {
+    const cleanKey = (rawInput || "").replace(/^sekurex:/i, "").trim();
+    if (!cleanKey) {
+      return { ok: false, error: "Please enter or scan a 64-character Session ID." };
+    }
+
+    let peerPkBase64 = null;
+    let peerHex = null;
+    let peerName = (optionalName || "").trim();
+
+    if (cleanKey.length === 64 && /^[0-9a-fA-F]+$/.test(cleanKey)) {
+      peerHex = cleanKey.toLowerCase();
+      peerPkBase64 = bufferToBase64(hexToBuffer(peerHex));
+      if (!peerName) peerName = `Friend_${peerHex.slice(0, 6)}`;
+    } else if (cleanKey.length === 44 && /^[A-Za-z0-9+/=]+$/.test(cleanKey)) {
+      try {
+        const bytes = base64ToBuffer(cleanKey);
+        if (bytes.length === 32) {
+          peerPkBase64 = cleanKey;
+          peerHex = bufferToHex(bytes);
+          if (!peerName) peerName = `Friend_${peerHex.slice(0, 6)}`;
+        }
+      } catch {}
+    }
+
+    if (!peerPkBase64) {
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/keys/${encodeURIComponent(cleanKey)}`);
+        if (res.ok) {
+          const kData = await res.json();
+          if (kData.public_key) {
+            peerPkBase64 = kData.public_key;
+            peerHex = bufferToHex(base64ToBuffer(peerPkBase64));
+            if (!peerName && kData.name) peerName = kData.name;
+          }
+        }
+      } catch {}
+    }
+
+    if (!peerPkBase64) {
+      return {
+        ok: false,
+        error: "Invalid Session ID. Ask your friend to tap Copy on their 64-character Session ID (or show their QR code) and scan/paste that exact key."
+      };
+    }
+
+    const sovereignKey = peerHex || cleanKey;
+    const newSession = {
+      id: `peer_${sovereignKey}`,
+      name: peerName || `Friend_${sovereignKey.slice(0, 6)}`,
+      isGroup: false,
+      avatarLetter: (peerName || sovereignKey).charAt(0).toUpperCase(),
+      avatarBg: "#1e293b",
+      sovereignId: sovereignKey,
+      publicKeyBase64: peerPkBase64,
+      publicKeyHex: sovereignKey,
+      isVerified: true,
+      isPinned: false,
+      lastMessage: "End-to-end encrypted session ready",
+      lastTime: "Just now",
+      unreadCount: 0,
+      safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
+      ratchetState: {
+        step: 1,
+        rootKey: "0x" + sovereignKey.slice(0, 8),
+        sendingChain: "0xsend",
+        receivingChain: "0xrecv"
+      }
+    };
+
+    setSessions((prev) => {
+      const existing = prev.find((s) => s.sovereignId === sovereignKey || s.id === newSession.id);
+      if (existing) {
+        const updated = {
+          ...existing,
+          name: optionalName.trim() ? optionalName.trim() : existing.name,
+          publicKeyBase64: peerPkBase64,
+          publicKeyHex: sovereignKey,
+          isVerified: true
+        };
+        return [updated, ...prev.filter((s) => s.id !== existing.id)];
+      }
+      return [newSession, ...prev];
+    });
+    setActiveSessionId(newSession.id);
+    setIsMobileChatOpen(true);
+    return { ok: true, session: newSession };
+  }, []);
+
   const startCameraScan = useCallback(async () => {
     setQrScanError("");
     setQrScanSuccess("");
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setQrScanError("Camera access is not supported on this browser or platform.");
+      setQrScanError("Live camera stream is unavailable here. Use 'Take Photo / Pick QR Image' below or paste your friend's 64-char Session ID.");
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: "environment" },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
-        },
-        audio: false
-      });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
       setCameraActive(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -1841,6 +1968,15 @@ export default function SekurexMessenger({
             setQrScanSuccess(`Scanned Public Key: ${matchId.slice(0, 16)}...`);
             try { navigator.vibrate?.(100); } catch {}
             stopCameraScan();
+            if (matchId.length === 64 && /^[0-9a-fA-F]+$/.test(matchId)) {
+              pairPeerSession(matchId).then((res) => {
+                if (res.ok) {
+                  setShowQrPairModal(false);
+                  setNewPeerId("");
+                  setQrScanSuccess("");
+                }
+              });
+            }
             return;
           }
         }
@@ -1864,6 +2000,48 @@ export default function SekurexMessenger({
     }
   };
 
+  // Fallback: Decode QR from taken photo or gallery screenshot
+  const handleQrImageFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setQrScanError("");
+    setQrScanSuccess("");
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
+        if (code && code.data) {
+          const raw = code.data.trim();
+          const hexMatch = raw.match(/[a-f0-9]{64}/i);
+          const matchId = hexMatch ? hexMatch[0] : raw;
+          setNewPeerId(matchId);
+          setQrScanSuccess(`Scanned QR: ${matchId.slice(0, 16)}...`);
+          const res = await pairPeerSession(matchId);
+          if (res.ok) {
+            stopCameraScan();
+            setShowQrPairModal(false);
+            setNewPeerId("");
+            setQrScanSuccess("");
+          } else {
+            setQrScanError(res.error);
+          }
+        } else {
+          setQrScanError("No QR code detected in that image. Try a clearer photo or paste the 64-character Session ID below.");
+        }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
   // Automatically start camera when user opens the camera_scan tab; stop when closed
   useEffect(() => {
     if (showQrPairModal && qrModalTab === "camera_scan") {
@@ -1878,62 +2056,11 @@ export default function SekurexMessenger({
   const handleCreateChat = async (e) => {
     e.preventDefault();
     if (newChatType === "direct") {
-      const cleanId = newPeerId.trim();
-      let cleanName = newPeerName.trim();
-      if (!cleanId && !cleanName) return;
-
-      const targetId = cleanId || `sek${Math.random().toString(16).slice(2, 14)}`;
-      let peerPkBase64 = null;
-
-      // Query real peer public key from the relay server
-      try {
-        const res = await fetch(`${getBaseUrl()}/api/keys/${targetId}`);
-        if (res.ok) {
-          const kData = await res.json();
-          peerPkBase64 = kData.public_key;
-          if (!cleanName && kData.name) {
-            cleanName = kData.name;
-          }
-        }
-      } catch (err) {
-        console.warn("Relay key lookup notice:", err);
+      const res = await pairPeerSession(newPeerId, newPeerName);
+      if (!res.ok) {
+        alert(res.error);
+        return;
       }
-
-      if (!cleanName) {
-        cleanName = targetId.slice(0, 10);
-      }
-
-      const newSession = {
-        id: `peer_${targetId}`,
-        name: cleanName,
-        isGroup: false,
-        avatarLetter: cleanName.charAt(0).toUpperCase(),
-        avatarBg: "#162838",
-        sovereignId: targetId,
-        publicKeyBase64: peerPkBase64,
-        isVerified: !!peerPkBase64,
-        isPinned: false,
-        lastMessage: peerPkBase64
-          ? "Double Ratchet session initialized"
-          : "Session created. Ready for end-to-end handshake.",
-        lastTime: "Just now",
-        unreadCount: 0,
-        publicKeyHex: peerPkBase64 ? bufferToHex(base64ToBuffer(peerPkBase64).subarray(0, 16)) : "04" + targetId.slice(3),
-        safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
-        ratchetState: {
-          step: 1,
-          rootKey: "0x" + Math.random().toString(16).slice(2, 10) + "...init",
-          sendingChain: "0x" + Math.random().toString(16).slice(2, 10) + "...ck",
-          receivingChain: "0x" + Math.random().toString(16).slice(2, 10) + "...rk"
-        }
-      };
-
-      setSessions((prev) => {
-        const remaining = prev.filter((s) => s.sovereignId !== targetId && s.id !== newSession.id);
-        return [newSession, ...remaining];
-      });
-      setActiveSessionId(newSession.id);
-      setIsMobileChatOpen(true);
     } else {
       if (!newGroupName.trim()) return;
       const newGroup = {
@@ -2603,7 +2730,7 @@ export default function SekurexMessenger({
                   boxShadow: "0 4px 14px rgba(0, 0, 0, 0.3)"
                 }}
               >
-                <SovereignQRCode value={defaultSovereignId} size={160} />
+                <SovereignQRCode value={myPublicKeyHex || defaultSovereignId} size={160} />
               </div>
 
               <div
@@ -2632,7 +2759,7 @@ export default function SekurexMessenger({
                       textOverflow: "ellipsis"
                     }}
                   >
-                    {defaultSovereignId}
+                    {myPublicKeyHex || defaultSovereignId}
                   </div>
                 </div>
                 <button
@@ -2689,7 +2816,10 @@ export default function SekurexMessenger({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowQrPairModal(true)}
+                  onClick={() => {
+                    setQrModalTab("camera_scan");
+                    setShowQrPairModal(true);
+                  }}
                   style={{
                     background: "rgba(255, 255, 255, 0.08)",
                     border: "1px solid rgba(255, 255, 255, 0.15)",
@@ -3435,8 +3565,16 @@ export default function SekurexMessenger({
                       {msg.time}
                     </span>
                     {isOutgoing && (
-                      <span style={{ color: "#3b82f6", display: "flex", alignItems: "center" }}>
-                        {msg.status === "read" ? <CheckCheck size={12} /> : <Check size={12} />}
+                      <span style={{ color: msg.status === "failed" ? "#fca5a5" : "#ffffff", display: "flex", alignItems: "center" }}>
+                        {msg.status === "sending" ? (
+                          <Clock size={11} />
+                        ) : msg.status === "failed" ? (
+                          <AlertTriangle size={11} />
+                        ) : msg.status === "read" || msg.status === "delivered" ? (
+                          <CheckCheck size={12} />
+                        ) : (
+                          <Check size={12} />
+                        )}
                       </span>
                     )}
                   </div>
@@ -4462,9 +4600,41 @@ export default function SekurexMessenger({
                   </div>
                 )}
 
-                <div style={{ marginTop: "14px" }}>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  ref={qrImageInputRef}
+                  onChange={handleQrImageFile}
+                  style={{ display: "none" }}
+                />
+                <button
+                  type="button"
+                  onClick={() => qrImageInputRef.current?.click()}
+                  style={{
+                    width: "100%",
+                    background: "#181e29",
+                    border: "1px solid rgba(255, 255, 255, 0.14)",
+                    borderRadius: "10px",
+                    padding: "10px 14px",
+                    color: "#f3f4f6",
+                    fontWeight: "600",
+                    fontSize: "12px",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "8px",
+                    marginBottom: "12px"
+                  }}
+                >
+                  <Camera size={15} />
+                  Take Photo / Pick QR Image
+                </button>
+
+                <div style={{ marginTop: "10px" }}>
                   <label style={{ display: "block", fontSize: "11px", color: "#94a3b8", marginBottom: "6px" }}>
-                    Or Enter Peer's Sovereign ID directly:
+                    Or Paste Friend's 64-Char Session ID:
                   </label>
                   <div style={{ display: "flex", gap: "8px" }}>
                     <input
@@ -4487,55 +4657,15 @@ export default function SekurexMessenger({
                     <button
                       type="button"
                       onClick={async () => {
-                        const targetId = newPeerId.trim();
-                        if (!targetId) return;
-                        const cleanKey = targetId.replace(/^sekurex:/i, "").trim();
-                        let peerName = cleanKey.slice(0, 10);
-                        let peerPk = null;
-
-                        // Out-of-band direct pairing: 64 hex characters (32-byte Curve25519 public key)
-                        if (cleanKey.length === 64 && /^[0-9a-fA-F]+$/.test(cleanKey)) {
-                          peerPk = bufferToBase64(hexToBuffer(cleanKey));
-                          peerName = `Peer_${cleanKey.slice(0, 6)}`;
-                        } else {
-                          try {
-                            const res = await fetch(`${getBaseUrl()}/api/keys/${targetId}`);
-                            if (res.ok) {
-                              const kData = await res.json();
-                              peerPk = kData.public_key;
-                              if (kData.name) peerName = kData.name;
-                            }
-                          } catch {}
+                        const res = await pairPeerSession(newPeerId);
+                        if (!res.ok) {
+                          setQrScanError(res.error);
+                          return;
                         }
-
-                        const newSession = {
-                          id: `peer_${targetId}`,
-                          name: peerName,
-                          isGroup: false,
-                          avatarLetter: peerName.charAt(0).toUpperCase(),
-                          avatarBg: "#162838",
-                          sovereignId: targetId,
-                          publicKeyBase64: peerPk,
-                          isVerified: !!peerPk,
-                          isPinned: false,
-                          lastMessage: peerPk ? "Double Ratchet paired" : "Session paired",
-                          lastTime: "Just now",
-                          unreadCount: 0,
-                          publicKeyHex: peerPk ? bufferToHex(base64ToBuffer(peerPk).subarray(0, 16)) : "04" + targetId.slice(3),
-                          safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
-                          ratchetState: {
-                            step: 1,
-                            rootKey: "0x" + Math.random().toString(16).slice(2, 10),
-                            sendingChain: "0xsend",
-                            receivingChain: "0xrecv"
-                          }
-                        };
-
-                        setSessions((prev) => [newSession, ...prev.filter((s) => s.sovereignId !== targetId)]);
-                        setActiveSessionId(newSession.id);
-                        setIsMobileChatOpen(true);
+                        stopCameraScan();
                         setShowQrPairModal(false);
                         setNewPeerId("");
+                        setQrScanSuccess("");
                       }}
                       style={{
                         background: "#3b82f6",
@@ -4638,13 +4768,13 @@ export default function SekurexMessenger({
                 <div>
                   <div style={{ marginBottom: "14px" }}>
                     <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "6px" }}>
-                      Friend's Sovereign ID or Alias <span style={{ color: "#3b82f6" }}>*</span>
+                      Friend's 64-Character Session ID <span style={{ color: "#3b82f6" }}>*</span>
                     </label>
                     <input
                       type="text"
                       value={newPeerId}
                       onChange={(e) => setNewPeerId(e.target.value)}
-                      placeholder="e.g. sek1ccf7de... or @rahul"
+                      placeholder="Paste 64-char Curve25519 key..."
                       required
                       style={{
                         width: "100%",
@@ -4685,6 +4815,7 @@ export default function SekurexMessenger({
                       type="button"
                       onClick={() => {
                         setShowNewChatModal(false);
+                        setQrModalTab("camera_scan");
                         setShowQrPairModal(true);
                       }}
                       style={{

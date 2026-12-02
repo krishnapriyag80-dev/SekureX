@@ -46,19 +46,19 @@ body {
   font-family: var(--font-sans);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  min-height: 100vh;
+  min-height: 100dvh;
   margin: 0;
   padding: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   -webkit-font-smoothing: antialiased;
 }
 
 #root {
   width: 100%;
-  height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
 
 /* Minimalist Custom Scrollbars */
@@ -94,8 +94,9 @@ body {
 
 /* Full-Screen Messenger Shell */
 .session-app-root {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
   overflow: hidden;
   background: var(--bg-canvas);
   display: flex;
@@ -419,10 +420,64 @@ body {
   color: var(--text-primary);
 }
 
+
+.session-mobile-menu-button {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.session-mobile-menu-button:hover {
+  background: var(--bg-hover);
+}
+
 /* Responsive mobile adjustments */
 @media (max-width: 768px) {
   .session-chat-list {
     width: 100% !important;
     max-width: 100% !important;
+  }
+
+  .session-sidebar-header {
+    padding: 0 12px !important;
+    gap: 8px;
+  }
+
+  .session-brand-subtitle {
+    display: none;
+  }
+
+  .session-chat-header {
+    padding: 0 10px !important;
+    gap: 6px;
+  }
+
+  .session-verification-badge {
+    padding: 4px 7px !important;
+  }
+
+  .session-verification-badge span {
+    display: none;
+  }
+
+  .session-chat-actions {
+    gap: 2px !important;
+    flex-shrink: 0;
+  }
+
+  .session-chat-actions > button {
+    padding: 5px 4px !important;
+  }
+
+  .session-composer {
+    padding: 10px 12px !important;
   }
 }
