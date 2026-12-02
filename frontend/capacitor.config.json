@@ -1,0 +1,8 @@
+{
+  "appId": "com.sekurex.app",
+  "appName": "Sekurex",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
