@@ -61,14 +61,16 @@ export default function App() {
   }, []);
 
   // Authentication & Onboarding Lifecycle Handlers
-  const handleRegisterSuccess = (profile, identity) => {
+  // Drop straight into the chat list after account creation (Session-style, no double password entry).
+  const handleRegisterSuccess = (_profile, identity) => {
     setUsers((prev) => ({
       ...prev,
       [identity.id]: identity
     }));
-    setRegisteredProfile(profile);
-    setLoginSuccessNotice(`Registration successful for @${profile.alias}! Enter your master password to unlock.`);
-    setAuthState("login");
+    setRegisteredProfile(_profile);
+    setCurrentUser(identity);
+    setLoginSuccessNotice("");
+    setAuthState("authenticated");
   };
 
   const handleLoginSuccess = (identity) => {

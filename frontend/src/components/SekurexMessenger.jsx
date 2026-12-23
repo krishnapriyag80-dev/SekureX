@@ -54,7 +54,8 @@ import {
   Home,
   ExternalLink,
   Smartphone,
-  Menu
+  Menu,
+  Info
 } from "lucide-react";
 import {
   clientEncryptMessage,
@@ -79,6 +80,7 @@ import {
 import { relayPool } from "../services/relayPool";
 import TrustInspectorModal from "./TrustInspectorModal";
 import GuardianRecoveryModal from "./GuardianRecoveryModal";
+import SekurexLogo from "./SekurexLogo";
 import AttackLab from "./AttackLab";
 import KeyRegistryView from "./KeyRegistryView";
 import AuditTrailView from "./AuditTrailView";
@@ -477,6 +479,7 @@ export default function SekurexMessenger({
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [showRatchetModal, setShowRatchetModal] = useState(false);
   const [showRecoveryModal, setShowRecoveryModal] = useState(false);
+  const [showRightInfoDrawer, setShowRightInfoDrawer] = useState(false);
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [newChatType, setNewChatType] = useState("direct"); // "direct" | "group"
   const [inspectingMessage, setInspectingMessage] = useState(null);
@@ -2371,46 +2374,29 @@ export default function SekurexMessenger({
             >
               <Menu size={20} />
             </button>
-            <div
-              className="session-brand-mark"
-              style={{
-                width: "34px",
-                height: "34px",
-                borderRadius: "50%",
-                background: "rgba(37, 99, 235, 0.12)",
-                border: "1px solid rgba(37, 99, 235, 0.35)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                boxShadow: "none"
-              }}
-            >
-              <Shield size={17} color="#3b82f6" strokeWidth={2.4} />
-            </div>
+            <SekurexLogo size={34} />
             <div className="session-brand-copy">
-              <div style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff", lineHeight: "1.2" }}>
-                Sekurex
+              <div style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff", lineHeight: "1.2", letterSpacing: "-0.3px" }}>
+                Sekure<span style={{ color: "#18c973" }}>X</span>
               </div>
-              <div className="session-brand-subtitle" style={{ fontSize: "10.5px", color: "#3b82f6", fontFamily: "'JetBrains Mono', monospace" }}>
-                End-to-End Encrypted
+              <div className="session-brand-subtitle" style={{ fontSize: "10.5px", color: "#8b949e" }}>
+                Messages
               </div>
             </div>
           </div>
 
           {/* Quick Action Icons */}
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            {/* Security & Privacy Center Button */}
+            {/* Privacy & Info Sidebar Drawer Button */}
             <button
               type="button"
-              onClick={() => {
-                setVaultActiveTab("privacy");
-                setShowPrivacyVault(true);
-              }}
-              title="Security & Privacy Center"
+              onClick={() => setShowRightInfoDrawer(true)}
+              title="Privacy & Info"
+              aria-label="Open privacy and info sidebar"
               style={{
-                background: "rgba(16, 185, 129, 0.12)",
-                border: "1px solid rgba(16, 185, 129, 0.35)",
-                color: "#10b981",
+                background: "rgba(255, 255, 255, 0.06)",
+                border: "1px solid rgba(255, 255, 255, 0.1)",
+                color: "#c9d1d9",
                 width: "32px",
                 height: "32px",
                 borderRadius: "8px",
@@ -2420,7 +2406,7 @@ export default function SekurexMessenger({
                 cursor: "pointer"
               }}
             >
-              <ShieldCheck size={17} />
+              <Info size={16} />
             </button>
 
             {/* Optical QR Scanner */}
@@ -3070,67 +3056,7 @@ export default function SekurexMessenger({
             </div>
           </div>
 
-          {/* Center Cryptographic Verification Banner */}
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <div
-              className="session-verification-badge"
-              onClick={() => setShowVerifyModal(true)}
-              title="Click to compare Safety Numbers"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                background: activeSession.isVerified ? "rgba(16, 185, 129, 0.1)" : "rgba(245, 158, 11, 0.1)",
-                border: activeSession.isVerified
-                  ? "1px solid rgba(16, 185, 129, 0.3)"
-                  : "1px solid rgba(245, 158, 11, 0.3)",
-                borderRadius: "9999px",
-                padding: "4px 10px",
-                cursor: "pointer",
-                flexShrink: isMobileScreen ? 1 : 0
-              }}
-            >
-              <Lock size={12} color={activeSession.isVerified ? "#10b981" : "#f59e0b"} strokeWidth={2.4} />
-              <span
-                style={{
-                  fontSize: "11px",
-                  fontWeight: "700",
-                  color: activeSession.isVerified ? "#10b981" : "#fbbf24",
-                  whiteSpace: "nowrap"
-                }}
-              >
-                {isMobileScreen
-                  ? (activeSession.isVerified ? "Curve25519 Active" : "Unverified Key")
-                  : (activeSession.isVerified
-                      ? "End-to-End Encrypted (Verified • Curve25519 Ratchet Active)"
-                      : "End-to-End Encrypted (Unverified Key - Tap QR to Verify)")}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleSyncPeerKey(activeSession);
-              }}
-              title="Sync fresh keys with friend from relay"
-              style={{
-                background: "rgba(16, 185, 129, 0.12)",
-                border: "1px solid rgba(16, 185, 129, 0.3)",
-                borderRadius: "50%",
-                width: "24px",
-                height: "24px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#10b981",
-                cursor: "pointer"
-              }}
-            >
-              <RefreshCw size={11} />
-            </button>
-          </div>
-
-          {/* Right Action Icons (Calls, Search, Timer, Menu) */}
+          {/* Right Action Icons (Calls, Search, Timer, Info Sidebar) */}
           <div className="session-chat-actions" style={{ display: "flex", alignItems: "center", gap: isMobileScreen ? "4px" : "8px" }}>
             {/* Voice Call Button */}
             <button
@@ -3157,6 +3083,26 @@ export default function SekurexMessenger({
               style={{ background: "transparent", border: "none", color: inChatSearchOpen ? "#3b82f6" : "#94a3b8", cursor: "pointer", padding: "6px" }}
             >
               <Search size={18} />
+            </button>
+
+            {/* Right-Top Privacy & Info Sidebar Trigger */}
+            <button
+              type="button"
+              onClick={() => setShowRightInfoDrawer(true)}
+              title="Chat info & privacy details"
+              aria-label="Open chat privacy and info sidebar"
+              style={{
+                background: showRightInfoDrawer ? "rgba(24, 201, 115, 0.14)" : "transparent",
+                border: "none",
+                borderRadius: "8px",
+                color: showRightInfoDrawer ? "#18c973" : "#94a3b8",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center"
+              }}
+            >
+              <Info size={18} />
             </button>
 
             {/* Disappearing Timer Button & Dropdown */}
@@ -5620,6 +5566,199 @@ export default function SekurexMessenger({
           currentUser={currentUser}
           onClose={() => setShowRecoveryModal(false)}
         />
+      )}
+
+      {/* Right-Top Privacy & Info Sidebar Drawer (Clean Session-style inspection) */}
+      {showRightInfoDrawer && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0, 0, 0, 0.6)",
+            zIndex: 115,
+            display: "flex",
+            justifyContent: "flex-end"
+          }}
+          onClick={() => setShowRightInfoDrawer(false)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: "330px",
+              height: "100%",
+              background: "#11161d",
+              borderLeft: "1px solid rgba(255, 255, 255, 0.08)",
+              display: "flex",
+              flexDirection: "column",
+              padding: "18px",
+              overflowY: "auto",
+              gap: "12px"
+            }}
+          >
+            {/* Header */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "12px", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <SekurexLogo size={28} />
+                <div>
+                  <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f8fafc" }}>Privacy & Info</div>
+                  <div style={{ fontSize: "11px", color: "#8b949e" }}>{currentUser?.name || "Account"}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRightInfoDrawer(false)}
+                style={{ background: "transparent", border: "none", color: "#9ca3af", cursor: "pointer", padding: "4px", display: "flex" }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Active Chat Security Card */}
+            {activeSession && (() => {
+              const peerHex =
+                activeSession.publicKeyHex?.length === 64
+                  ? activeSession.publicKeyHex
+                  : activeSession.publicKeyBase64
+                    ? bufferToHex(base64ToBuffer(activeSession.publicKeyBase64))
+                    : "";
+              const liveSummary = getRatchetSummary(getPeerRatchetState(peerHex));
+              return (
+                <div style={{ background: "#090c10", border: "1px solid rgba(24, 201, 115, 0.22)", borderRadius: "12px", padding: "12px 14px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", fontWeight: "700", color: "#18c973", marginBottom: "6px" }}>
+                    <ShieldCheck size={14} />
+                    <span>{activeSession.name}</span>
+                  </div>
+                  <div style={{ fontSize: "11.5px", color: "#c9d1d9", marginBottom: "8px", lineHeight: 1.45 }}>
+                    {liveSummary.forwardSecrecy
+                      ? `End-to-end encrypted · Double Ratchet v3 (DH Step #${liveSummary.step})`
+                      : "End-to-end encrypted · Double Ratchet ready"}
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRightInfoDrawer(false);
+                        setShowVerifyModal(true);
+                      }}
+                      style={{ flex: 1, background: "rgba(24, 201, 115, 0.14)", border: "1px solid rgba(24, 201, 115, 0.35)", borderRadius: "8px", padding: "7px 10px", color: "#18c973", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    >
+                      Verify numbers
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRightInfoDrawer(false);
+                        setShowRatchetModal(true);
+                      }}
+                      style={{ flex: 1, background: "rgba(255, 255, 255, 0.05)", border: "1px solid rgba(255, 255, 255, 0.1)", borderRadius: "8px", padding: "7px 10px", color: "#e2e8f0", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    >
+                      Ratchet info
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Core Privacy Facts */}
+            <div style={{ background: "#090c10", border: "1px solid rgba(255, 255, 255, 0.07)", borderRadius: "12px", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+              <div style={{ fontSize: "11px", fontWeight: "700", color: "#8b949e", letterSpacing: "0.4px", textTransform: "uppercase" }}>Security Overview</div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
+                <Lock size={13} color="#18c973" /> Zero phone, email, or account registry
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
+                <ShieldCheck size={13} color="#18c973" /> X25519 Double Ratchet + AES-256-GCM
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
+                <Flame size={13} color="#18c973" /> Atomic burn-on-fetch relay
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
+                <Activity size={13} color={wsConnected ? "#18c973" : "#f59e0b"} />
+                <span>Relay: {wsConnected ? "Connected" : "Connecting..."}</span>
+              </div>
+            </div>
+
+            {/* Quick Account & Safety Actions */}
+            <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>
+              <div style={{ fontSize: "11px", fontWeight: "700", color: "#8b949e", letterSpacing: "0.4px", textTransform: "uppercase", paddingLeft: "2px" }}>Account & Backup</div>
+              <button
+                type="button"
+                onClick={() => { setShowRightInfoDrawer(false); setQrModalTab("my_qr"); setShowQrPairModal(true); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <QrCode size={15} color="#18c973" /> My QR code & Session ID
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowRightInfoDrawer(false); setShowRecoveryModal(true); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <Key size={15} color="#18c973" /> Guardian key backup (Shamir)
+              </button>
+              {onOpenNetworkModal && (
+                <button
+                  type="button"
+                  onClick={() => { setShowRightInfoDrawer(false); onOpenNetworkModal(); }}
+                  style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+                >
+                  <Settings size={15} color="#94a3b8" /> Relay server settings
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setShowRightInfoDrawer(false); onLockEnclave?.(); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <Lock size={15} color="#94a3b8" /> Lock app
+              </button>
+            </div>
+
+            {/* Advanced / Inspection Tools (kept tucked cleanly out of main chat view) */}
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingTop: "8px", borderTop: "1px solid rgba(255, 255, 255, 0.07)" }}>
+              <div style={{ fontSize: "11px", fontWeight: "700", color: "#8b949e", letterSpacing: "0.4px", textTransform: "uppercase", paddingLeft: "2px" }}>Advanced & Inspection</div>
+              {[
+                { label: "Privacy Settings", tab: "privacy", icon: ShieldCheck },
+                { label: "Key Registry (Blockchain)", tab: "blockchain", icon: Key },
+                { label: "Audit Ledger", tab: "audit", icon: FileText },
+                { label: "Attack Simulation Lab", tab: "lab", icon: Terminal },
+                { label: "Relay Telemetry", tab: "telemetry", icon: Activity }
+              ].map((item) => {
+                const IconComp = item.icon;
+                return (
+                  <button
+                    key={item.tab}
+                    type="button"
+                    onClick={() => {
+                      setShowRightInfoDrawer(false);
+                      openVaultTab(item.tab);
+                    }}
+                    style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "8px 12px", borderRadius: "8px", background: "transparent", border: "none", color: "#9ca3af", fontSize: "12.5px", cursor: "pointer", textAlign: "left" }}
+                  >
+                    <IconComp size={14} color="#64748b" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Danger Zone: 1-Tap Panic Wipe */}
+            <div style={{ marginTop: "auto", paddingTop: "10px", borderTop: "1px solid rgba(255, 255, 255, 0.07)" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm("Permanently erase all local messages, keys, and sessions from this device? This cannot be undone.")) {
+                    localStorage.clear();
+                    sessionStorage.clear();
+                    window.location.reload();
+                  }
+                }}
+                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: "7px", padding: "10px 12px", borderRadius: "10px", background: "rgba(244, 63, 94, 0.12)", border: "1px solid rgba(244, 63, 94, 0.35)", color: "#fda4af", fontSize: "12.5px", fontWeight: "700", cursor: "pointer" }}
+              >
+                <Trash2 size={14} /> Wipe all local data
+              </button>
+            </div>
+          </aside>
+        </div>
       )}
 
       {/* Document / PDF Preview Modal */}

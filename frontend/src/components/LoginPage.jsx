@@ -1,136 +1,82 @@
 import React, { useState, useEffect } from "react";
 import {
-  ShieldCheck,
-  Lock,
-  Unlock,
-  KeyRound,
   Eye,
   EyeOff,
-  UserPlus,
-  Sparkles,
-  Server,
-  AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  ArrowRight,
+  Info,
   X,
+  Lock,
+  ShieldCheck,
+  Flame,
+  Server,
   Smartphone
 } from "lucide-react";
-import { sha256 } from "ethers";
 import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 import { gcm } from "@noble/ciphers/aes.js";
 import {
-  generateUserIdentity,
-  bufferToBase64,
   base64ToBuffer,
   bufferToHex,
+  deriveQueueId,
   getSubtleCrypto
 } from "../crypto/cryptoEngine";
+import { getRelayBaseUrl } from "../services/relayConfig";
+import { isAppAlreadyInstalled } from "../services/platform";
+import SekurexLogo from "./SekurexLogo";
 
 const STORAGE_KEY = "sekurex_sovereign_profiles";
 
-import { getRelayBaseUrl } from "../services/relayConfig";
-import { isAppAlreadyInstalled } from "../services/platform";
-
-const RELAY_BASE_URL = getRelayBaseUrl();
-
 export default function LoginPage({
-  onLoginSuccess,
-  onGoToRegister,
   initialAlias = "",
   registeredSuccessMsg = "",
+  onLoginSuccess,
+  onGoToRegister,
   onOpenInstallModal,
   onOpenNetworkModal,
   relayStatus
 }) {
+  const [alias, setAlias] = useState(initialAlias);
+  const [passphrase, setPassphrase] = useState("");
+  const [showPass, setShowPass] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [successMsg, setSuccessMsg] = useState(registeredSuccessMsg);
+  const [savedProfiles, setSavedProfiles] = useState([]);
+  const [selectedProfile, setSelectedProfile] = useState(null);
+  const [showInfoDrawer, setShowInfoDrawer] = useState(false);
+
   const getRelayDisplay = () => {
     const url = getRelayBaseUrl();
-    if (!url) return "Cloud / Web";
+    if (!url) return "Cloud Relay";
     try {
-      const u = new URL(url);
-      return u.host;
+      return new URL(url).host;
     } catch {
       return url.replace(/^https?:\/\//, "");
     }
   };
-  const [alias, setAlias] = useState((initialAlias || "").replace(/^@/, ""));
-  const [passphrase, setPassphrase] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [savedProfiles, setSavedProfiles] = useState([]);
-  const [selectedProfile, setSelectedProfile] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState("");
-  const [successMsg, setSuccessMsg] = useState(registeredSuccessMsg);
 
-  // Load saved profiles from localStorage
   useEffect(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        setSavedProfiles(Array.isArray(parsed) ? parsed : []);
-
-        // If an initialAlias was passed, select it
-        if (initialAlias) {
-          const match = Array.isArray(parsed) && parsed.find(
-            (p) => p && p.alias && p.alias.toLowerCase() === (initialAlias || "").toLowerCase().replace(/^@/, "")
-          );
-          if (match) {
-            setSelectedProfile(match);
-            setAlias(match.alias || "");
-          }
-        } else if (Array.isArray(parsed) && parsed.length > 0) {
-          setSelectedProfile(parsed[0]);
-          setAlias(parsed[0]?.alias || "");
+        setSavedProfiles(parsed);
+        if (parsed.length > 0) {
+          const match = initialAlias
+            ? parsed.find((p) => p.alias?.toLowerCase() === initialAlias.toLowerCase()) || parsed[0]
+            : parsed[0];
+          setSelectedProfile(match);
+          setAlias(match.alias || "");
         }
-      } else {
-        setSavedProfiles([]);
       }
-    } catch (e) {
-      console.warn("Could not load profiles:", e);
-    }
+    } catch {}
   }, [initialAlias]);
 
-  const selectProfile = (prof) => {
-    setSelectedProfile(prof);
-    setAlias((prof?.alias || "").replace(/^@/, ""));
-    setErrorMsg("");
-  };
-
-  const handleDeleteProfile = (profileAlias, e) => {
-    e.stopPropagation();
-    const targetAlias = (profileAlias || "").toLowerCase();
-    const updated = (savedProfiles || []).filter(
-      (p) => (p?.alias || "").toLowerCase() !== targetAlias
-    );
-    setSavedProfiles(updated);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-    } catch {}
-    if ((alias || "").toLowerCase() === targetAlias) {
-      if (updated.length > 0) {
-        setSelectedProfile(updated[0]);
-        setAlias(updated[0]?.alias || "");
-      } else {
-        setSelectedProfile(null);
-        setAlias("");
-        onGoToRegister();
-      }
-    }
-  };
-
-  // PBKDF2 Key Derivation
   const deriveEnclaveKey = async (pass, saltBytes) => {
     const subtle = getSubtleCrypto();
     const enc = new TextEncoder();
-    if (!subtle) {
-      const key = new Uint8Array(32);
-      const pBytes = enc.encode(pass);
-      for (let i = 0; i < 32; i++) {
-        key[i] = pBytes[i % pBytes.length] ^ saltBytes[i % saltBytes.length];
-      }
-      return key;
-    }
-
     const keyMaterial = await subtle.importKey(
       "raw",
       enc.encode(pass),
@@ -138,7 +84,6 @@ export default function LoginPage({
       false,
       ["deriveKey"]
     );
-
     return subtle.deriveKey(
       {
         name: "PBKDF2",
@@ -153,692 +98,555 @@ export default function LoginPage({
     );
   };
 
+  const handleDeleteProfile = (profileAlias, e) => {
+    e.stopPropagation();
+    const target = savedProfiles.find((p) => p.alias === profileAlias);
+    if (!window.confirm(`Remove "${target?.name || profileAlias}" from this device?`)) return;
+    const updated = savedProfiles.filter((p) => p.alias !== profileAlias);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    setSavedProfiles(updated);
+    if (selectedProfile?.alias === profileAlias || alias === profileAlias) {
+      if (updated.length > 0) {
+        setSelectedProfile(updated[0]);
+        setAlias(updated[0].alias);
+      } else {
+        setSelectedProfile(null);
+        setAlias("");
+        onGoToRegister();
+      }
+    }
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setErrorMsg("");
+    setSuccessMsg("");
 
     const cleanAlias = alias.trim().replace(/^@/, "").toLowerCase();
-    if (!cleanAlias) {
-      setErrorMsg("Please enter your sovereign alias/handle.");
+    const prof =
+      selectedProfile ||
+      savedProfiles.find((p) => (p.alias || "").toLowerCase() === cleanAlias) ||
+      savedProfiles[0];
+
+    if (!prof) {
+      setErrorMsg("No account found on this device. Create a new one below.");
       return;
     }
     if (!passphrase) {
-      setErrorMsg("Please enter your vault master password.");
+      setErrorMsg("Enter your password.");
       return;
     }
 
     setIsLoading(true);
-
     try {
-      const prof = savedProfiles.find((p) => p.alias.toLowerCase() === cleanAlias);
-      if (!prof) {
-        setIsLoading(false);
-        setErrorMsg("Sovereign profile not found on this device. Please click 'Register New Identity' below.");
-        return;
+      const salt = base64ToBuffer(prof.vault.salt);
+      const iv = base64ToBuffer(prof.vault.iv);
+      const encryptedBytes = base64ToBuffer(prof.vault.encryptedKey);
+      const subtle = getSubtleCrypto();
+
+      let privateKeyBytes;
+      if (subtle) {
+        const aesKey = await deriveEnclaveKey(passphrase, salt);
+        const decryptedBuffer = await subtle.decrypt(
+          { name: "AES-GCM", iv },
+          aesKey,
+          encryptedBytes
+        );
+        privateKeyBytes = new Uint8Array(decryptedBuffer);
+      } else {
+        const enc = new TextEncoder();
+        const aesKey = pbkdf2(nobleSha256, enc.encode(passphrase), salt, { c: 100000, dkLen: 32 });
+        privateKeyBytes = gcm(aesKey, iv).decrypt(encryptedBytes);
       }
 
-      // If profile has encrypted vault, attempt PBKDF2 decryption
-      if (prof.vault && prof.vault.encryptedKey) {
-        const subtle = getSubtleCrypto();
-        const salt = base64ToBuffer(prof.vault.salt);
-        const iv = base64ToBuffer(prof.vault.iv);
-        const encryptedBytes = base64ToBuffer(prof.vault.encryptedKey);
+      const publicKeyBytes = base64ToBuffer(prof.publicKeyBase64);
+      const pubHex = bufferToHex(publicKeyBytes);
+      const sovereignId = prof.sovereignId || `sek${pubHex.substring(0, 10)}`;
 
-        let privateKeyBytes = null;
-
-        if (subtle) {
-          const aesKey = await deriveEnclaveKey(passphrase, salt);
-          try {
-            const decryptedBuffer = await subtle.decrypt(
-              { name: "AES-GCM", iv },
-              aesKey,
-              encryptedBytes
-            );
-            privateKeyBytes = new Uint8Array(decryptedBuffer);
-          } catch (decErr) {
-            setIsLoading(false);
-            setErrorMsg("Incorrect password! Enclave decryption failed (PBKDF2 authentication tag mismatch).");
-            return;
-          }
-        } else {
-          // Pure JS universal decryption for mobile browsers accessing over LAN HTTP (where window.crypto.subtle is disabled)
-          try {
-            if (encryptedBytes.length === 32) {
-              // Stored as unencrypted raw key from fallback
-              privateKeyBytes = encryptedBytes;
-            } else {
-              const enc = new TextEncoder();
-              const aesKey = pbkdf2(nobleSha256, enc.encode(passphrase), salt, { c: 100000, dkLen: 32 });
-              const decipher = gcm(aesKey, iv);
-              privateKeyBytes = decipher.decrypt(encryptedBytes);
-            }
-          } catch (decErr) {
-            setIsLoading(false);
-            setErrorMsg("Incorrect password! Enclave decryption failed (PBKDF2 authentication tag mismatch).");
-            return;
-          }
-        }
-
-        if (privateKeyBytes && privateKeyBytes.length >= 32) {
-          const publicKeyBytes = base64ToBuffer(prof.publicKeyBase64);
-          const pubHex = bufferToHex(publicKeyBytes);
-          const sovereignId = prof.sovereignId || prof.id || `sek${pubHex.substring(0, 10)}`;
-
-          const unlockedIdentity = {
-            id: sovereignId,
-            sovereignId,
-            alias: prof.alias || cleanAlias,
-            name: prof.name || cleanAlias,
-            role: prof.role || "Sovereign Node",
-            wallet: prof.wallet,
-            avatar: prof.avatar || "SX",
-            publicKeyBytes,
-            privateKeyBytes: privateKeyBytes.subarray(0, 32),
-            publicKeyHex: pubHex,
-            privateKeyHex: bufferToHex(privateKeyBytes.subarray(0, 32)),
-            registeredOnChain: false,
-            contractBlock: null
-          };
-
-          // Zero-Identity Blind Relay: public keys are exchanged out-of-band (QR/64-hex), never registered on server.
-
-          setSuccessMsg("Enclave unlocked! Welcome to your Sovereign Messenger.");
-          setTimeout(() => {
-            setIsLoading(false);
-            onLoginSuccess(unlockedIdentity);
-          }, 400);
-          return;
-        }
-      }
+      const unlockedIdentity = {
+        id: sovereignId,
+        sovereignId,
+        alias: prof.alias || cleanAlias,
+        name: prof.name || cleanAlias,
+        role: prof.role || "Member",
+        wallet: prof.wallet,
+        avatar: prof.avatar || (prof.name || "S")[0].toUpperCase(),
+        publicKeyBytes,
+        privateKeyBytes: privateKeyBytes.subarray(0, 32),
+        publicKeyHex: pubHex,
+        privateKeyHex: bufferToHex(privateKeyBytes.subarray(0, 32)),
+        publicKeyBase64: prof.publicKeyBase64,
+        queueId: deriveQueueId(publicKeyBytes),
+        registeredOnChain: false,
+        contractBlock: null
+      };
 
       setIsLoading(false);
-      setErrorMsg("Corrupted enclave vault data. Please re-register.");
-    } catch (err) {
-      console.error("Login Error:", err);
+      onLoginSuccess(unlockedIdentity);
+    } catch {
       setIsLoading(false);
-      setErrorMsg("Failed to unlock enclave: " + err.message);
+      setErrorMsg("Incorrect password. Please try again.");
     }
   };
 
   return (
     <div style={styles.page}>
-      {/* Top Bar: Network & Mobile Install Action Buttons */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", maxWidth: "460px", marginBottom: "16px" }}>
-        <button
-          type="button"
-          onClick={onOpenNetworkModal}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "6px",
-            background: "rgba(37, 99, 235, 0.08)",
-            border: "1px solid rgba(37, 99, 235, 0.3)",
-            borderRadius: "20px",
-            padding: "5px 12px",
-            color: "#3b82f6",
-            fontSize: "11px",
-            fontWeight: "600",
-            cursor: "pointer"
-          }}
-          title="Configure Relay Network / Server"
-        >
-          <Server size={12} color="#3b82f6" />
-          <span>Relay: {getRelayDisplay()}</span>
-        </button>
+      {/* Subtle Top-Right Info / Privacy Sidebar Trigger */}
+      <button
+        type="button"
+        onClick={() => setShowInfoDrawer(true)}
+        aria-label="Privacy and info"
+        title="Privacy & Info"
+        style={styles.infoButton}
+      >
+        <Info size={18} />
+      </button>
 
-        {!isAppAlreadyInstalled() && (
-          <button
-            type="button"
-            onClick={onOpenInstallModal}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              background: "linear-gradient(90deg, rgba(0, 210, 106, 0.2) 0%, rgba(37, 99, 235, 0.15) 100%)",
-              border: "1px solid rgba(0, 210, 106, 0.4)",
-              borderRadius: "20px",
-              padding: "5px 12px",
-              color: "#00d26a",
-              fontSize: "11.5px",
-              fontWeight: "700",
-              cursor: "pointer",
-              boxShadow: "0 0 12px rgba(0, 210, 106, 0.2)"
-            }}
-            title="Install Mobile App on this Phone"
-          >
-            <Smartphone size={13} color="#00d26a" />
-            <span>Install App</span>
-          </button>
-        )}
-      </div>
-
-      {/* Main Centered Login Container */}
-      <div style={styles.authContainer} className="animate-slide-up">
-        {/* Shield Logo with Glowing Ring */}
-        <div style={styles.logoWrapper}>
-          <div style={styles.logoRing}>
-            <ShieldCheck size={36} color="#3b82f6" />
-          </div>
+      {/* Main Clean Centered Card */}
+      <div style={styles.card}>
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: "18px" }}>
+          <SekurexLogo size={64} withText textPosition="below" />
         </div>
 
-        {/* Brand Header */}
-        <h1 style={styles.brandTitle}>Sekurex Console</h1>
-        <p style={styles.brandSubtitle}>
-          Secure Communication Using Blockchain & Cryptography
-        </p>
+        <p style={styles.subtitle}>Welcome back</p>
 
-        {/* Mobile App Install Button - only shown in browser when not installed */}
-        {!isAppAlreadyInstalled() && (
-          <div style={{ textAlign: "center", marginBottom: "16px", marginTop: "8px" }}>
-            <button
-              type="button"
-              onClick={onOpenInstallModal}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "8px",
-                padding: "10px 18px",
-                borderRadius: "24px",
-                background: "linear-gradient(90deg, rgba(0, 210, 106, 0.16) 0%, rgba(37, 99, 235, 0.16) 100%)",
-                border: "1px solid rgba(0, 210, 106, 0.45)",
-                color: "#00d26a",
-                fontSize: "13px",
-                fontWeight: "700",
-                cursor: "pointer",
-                boxShadow: "0 0 15px rgba(0, 210, 106, 0.25)"
-              }}
-            >
-              <Smartphone size={16} />
-              <span>Install SekureX Mobile App (PWA & APK)</span>
-            </button>
-          </div>
-        )}
-
-        {/* Success Alert (e.g. redirected from register) */}
         {successMsg && (
-          <div style={styles.successAlert} className="animate-slide-up">
-            <CheckCircle2 size={15} color="#10b981" />
+          <div style={styles.successBox}>
+            <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
             <span>{successMsg}</span>
           </div>
         )}
 
-        {/* Saved Profiles Section */}
         {savedProfiles.length > 0 && (
-          <div style={styles.savedProfilesSection}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={styles.sectionLabel}>SAVED SOVEREIGN PROFILES</span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm("Clear all saved profiles from this device?")) {
-                    localStorage.removeItem(STORAGE_KEY);
-                    setSavedProfiles([]);
-                    onGoToRegister();
-                  }
-                }}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#64748b",
-                  fontSize: "11px",
-                  cursor: "pointer",
-                  textDecoration: "underline"
-                }}
-              >
-                Clear all
-              </button>
-            </div>
-            <div style={styles.profilesRow}>
-              {savedProfiles.map((p) => {
-                const isSelected = selectedProfile?.alias === p.alias || alias === p.alias;
-                return (
-                  <div
-                    key={p.alias}
-                    style={{
-                      ...styles.profilePill,
-                      borderColor: isSelected ? "#3b82f6" : "rgba(255, 255, 255, 0.1)",
-                      background: isSelected ? "rgba(37, 99, 235, 0.12)" : "rgba(255, 255, 255, 0.03)",
-                      color: isSelected ? "#3b82f6" : "#94a3b8"
-                    }}
-                    onClick={() => selectProfile(p)}
+          <div style={styles.profileList}>
+            {savedProfiles.map((p) => {
+              const active = selectedProfile?.alias === p.alias || (!selectedProfile && alias === p.alias);
+              return (
+                <button
+                  key={p.alias}
+                  type="button"
+                  onClick={() => {
+                    setSelectedProfile(p);
+                    setAlias(p.alias || "");
+                    setErrorMsg("");
+                  }}
+                  style={{
+                    ...styles.profilePill,
+                    borderColor: active ? "rgba(24, 201, 115, 0.55)" : "rgba(255, 255, 255, 0.1)",
+                    background: active ? "rgba(24, 201, 115, 0.1)" : "#090c10",
+                    color: active ? "#f8fafc" : "#8b949e"
+                  }}
+                >
+                  <span style={styles.avatarDot}>{(p.name || p.alias || "S")[0].toUpperCase()}</span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {p.name || p.alias}
+                  </span>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => handleDeleteProfile(p.alias, e)}
+                    onKeyDown={(e) => e.key === "Enter" && handleDeleteProfile(p.alias, e)}
+                    title="Remove account from this device"
+                    style={styles.removeProfile}
                   >
-                    <span>@{p.alias}</span>
-                    <button
-                      type="button"
-                      onClick={(e) => handleDeleteProfile(p.alias, e)}
-                      title="Remove profile from this device"
-                      style={{
-                        background: "transparent",
-                        border: "none",
-                        color: "inherit",
-                        opacity: 0.6,
-                        cursor: "pointer",
-                        padding: "0 2px",
-                        display: "flex",
-                        alignItems: "center"
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-
-              <button
-                type="button"
-                style={styles.newIdentityBtn}
-                onClick={onGoToRegister}
-                title="Create a new Sovereign Account"
-              >
-                <UserPlus size={12} />
-                <span>+ Register New</span>
-              </button>
-            </div>
+                    <X size={12} />
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
 
-        {/* Enclave Unlock Status Banner */}
-        <div style={styles.enclaveStatusBanner}>
-          <Lock size={14} color="#10b981" />
-          <span style={{ color: "#10b981" }}>
-            ENCLAVE VAULT FOUND: Enter password to unlock your sovereign hardware profile.
-          </span>
-        </div>
-
-        {/* Main Login Form */}
         <form onSubmit={handleLogin} style={styles.form}>
-          {/* Sovereign Alias / Handle Field */}
-          <div style={styles.inputGroup}>
-            <label style={styles.inputLabel}>Sovereign Alias / Handle</label>
-            <div style={styles.inputWrapper}>
-              <span style={styles.inputPrefix}>@</span>
+          <div style={styles.field}>
+            <label style={styles.label}>Password</label>
+            <div style={styles.passwordWrap}>
               <input
-                type="text"
-                value={alias}
-                onChange={(e) => setAlias(e.target.value.toLowerCase())}
-                placeholder="e.g. kicchu"
-                style={styles.textInput}
-                required
-              />
-              {alias && (
-                <button
-                  type="button"
-                  style={styles.clearBtn}
-                  onClick={() => setAlias("")}
-                >
-                  <X size={14} color="#64748b" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Vault Master Password Field */}
-          <div style={styles.inputGroup}>
-            <label style={styles.inputLabel}>Vault Master Password</label>
-            <div style={styles.inputWrapper}>
-              <KeyRound size={14} color="#64748b" style={styles.inputIcon} />
-              <input
-                type={showPassword ? "text" : "password"}
+                type={showPass ? "text" : "password"}
                 value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                placeholder="Enter your master password"
-                style={styles.textInput}
+                onChange={(e) => {
+                  setPassphrase(e.target.value);
+                  setErrorMsg("");
+                }}
+                placeholder="Enter your password"
+                style={{ ...styles.input, paddingRight: "42px" }}
+                autoComplete="current-password"
                 autoFocus
-                required
               />
               <button
                 type="button"
+                onClick={() => setShowPass(!showPass)}
                 style={styles.eyeBtn}
-                onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPass ? "Hide password" : "Show password"}
               >
-                {showPassword ? <EyeOff size={15} color="#94a3b8" /> : <Eye size={15} color="#94a3b8" />}
+                {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
           </div>
 
-          {/* Microtext: PBKDF2 Zero-Knowledge Disclosure */}
-          <div style={styles.microtextRow}>
-            <span>Zero-Knowledge: Decrypts local enclave via PBKDF2 (100k rounds).</span>
-          </div>
-
-          {/* Error Feedback */}
           {errorMsg && (
-            <div style={styles.errorAlert}>
-              <AlertCircle size={14} color="#f43f5e" />
+            <div style={styles.errorBox}>
+              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* Submit Button */}
           <button
             type="submit"
             disabled={isLoading}
-            style={{
-              ...styles.submitBtn,
-              opacity: isLoading ? 0.7 : 1,
-              cursor: isLoading ? "wait" : "pointer"
-            }}
+            style={{ ...styles.primaryBtn, opacity: isLoading ? 0.7 : 1 }}
           >
-            {isLoading ? (
-              <span>Decrypting Hardware Enclave...</span>
-            ) : (
-              <>
-                <Unlock size={16} />
-                <span>UNLOCK SOVEREIGN ENCLAVE & ENTER DASHBOARD</span>
-              </>
-            )}
+            <span>{isLoading ? "Unlocking..." : "Unlock"}</span>
+            {!isLoading && <ArrowRight size={16} />}
           </button>
         </form>
 
-        {/* Footer Links & Shortcuts */}
         <div style={styles.footerRow}>
-          <div style={styles.modeSwitch}>
-            <span>
-              Don't have an enclave profile?{" "}
-              <button
-                type="button"
-                style={styles.switchLink}
-                onClick={onGoToRegister}
-              >
-                Register New Identity →
-              </button>
-            </span>
-          </div>
+          <span style={{ color: "#8b949e" }}>New here?</span>{" "}
+          <button type="button" onClick={onGoToRegister} style={styles.linkBtn}>
+            Create account
+          </button>
         </div>
       </div>
+
+      {/* Right-Side Privacy & Info Drawer */}
+      {showInfoDrawer && (
+        <div style={styles.drawerBackdrop} onClick={() => setShowInfoDrawer(false)}>
+          <div style={styles.drawer} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.drawerHeader}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <SekurexLogo size={28} />
+                <span style={{ fontWeight: "700", fontSize: "15px", color: "#f8fafc" }}>
+                  Privacy & Info
+                </span>
+              </div>
+              <button type="button" onClick={() => setShowInfoDrawer(false)} style={styles.closeBtn}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={styles.drawerBody}>
+              <div style={styles.infoCard}>
+                <div style={styles.infoTitle}>
+                  <Lock size={14} color="#18c973" /> Local encrypted vault
+                </div>
+                <p style={styles.infoText}>
+                  Your private key stays encrypted on this device and unlocks only with your password.
+                </p>
+              </div>
+
+              <div style={styles.infoCard}>
+                <div style={styles.infoTitle}>
+                  <ShieldCheck size={14} color="#18c973" /> End-to-end encrypted
+                </div>
+                <p style={styles.infoText}>
+                  Authenticated X25519 Double Ratchet (v3) with AES-256-GCM.
+                </p>
+              </div>
+
+              <div style={styles.infoCard}>
+                <div style={styles.infoTitle}>
+                  <Flame size={14} color="#18c973" /> Burn-on-fetch relay
+                </div>
+                <p style={styles.infoText}>
+                  Messages are deleted from the relay immediately once delivered.
+                </p>
+              </div>
+
+              <div style={styles.infoCard}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
+                  <div style={styles.infoTitle}>
+                    <Server size={14} color={relayStatus?.online ? "#18c973" : "#f59e0b"} />
+                    Relay server
+                  </div>
+                  <span style={{ fontSize: "11px", color: relayStatus?.online ? "#18c973" : "#f59e0b", fontWeight: "600" }}>
+                    {relayStatus?.online ? "Online" : "Checking"}
+                  </span>
+                </div>
+                <p style={{ ...styles.infoText, fontFamily: "'JetBrains Mono', monospace", fontSize: "11px", marginBottom: "10px" }}>
+                  {getRelayDisplay()}
+                </p>
+                {onOpenNetworkModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowInfoDrawer(false);
+                      onOpenNetworkModal();
+                    }}
+                    style={styles.drawerActionBtn}
+                  >
+                    Manage relay nodes
+                  </button>
+                )}
+              </div>
+
+              {!isAppAlreadyInstalled() && onOpenInstallModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInfoDrawer(false);
+                    onOpenInstallModal();
+                  }}
+                  style={{ ...styles.drawerActionBtn, width: "100%", justifyContent: "center", gap: "8px", display: "flex", alignItems: "center" }}
+                >
+                  <Smartphone size={14} />
+                  <span>Install app on phone</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 const styles = {
   page: {
+    minHeight: "100dvh",
     width: "100%",
-    minHeight: "100vh",
-    flex: "1 1 100%",
-    background: "#06080f",
-    color: "#ffffff",
+    background: "#090c10",
     display: "flex",
-    flexDirection: "column",
     alignItems: "center",
-    justifyContent: "flex-start",
-    padding: "36px 20px 60px 20px",
+    justifyContent: "center",
+    padding: "24px 16px",
     position: "relative",
-    boxSizing: "border-box",
-    overflowY: "auto",
-    backgroundImage:
-      "radial-gradient(circle at 50% 15%, rgba(37, 99, 235, 0.05) 0%, transparent 60%), radial-gradient(circle at 50% 85%, rgba(16, 185, 129, 0.03) 0%, transparent 60%)"
+    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    color: "#f8fafc"
   },
-  topRow: {
-    position: "absolute",
-    top: "20px",
-    right: "28px",
+  infoButton: {
+    position: "fixed",
+    top: "16px",
+    right: "16px",
+    width: "38px",
+    height: "38px",
+    borderRadius: "10px",
+    background: "rgba(255, 255, 255, 0.04)",
+    border: "1px solid rgba(255, 255, 255, 0.08)",
+    color: "#9ca3af",
     display: "flex",
     alignItems: "center",
-    zIndex: 10
+    justifyContent: "center",
+    cursor: "pointer",
+    zIndex: 20
   },
-  networkBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
-    background: "rgba(37, 99, 235, 0.06)",
-    border: "1px solid rgba(37, 99, 235, 0.3)",
-    borderRadius: "20px",
-    padding: "4px 12px",
-    fontSize: "11px",
-    fontFamily: "var(--font-mono)",
-    color: "#3b82f6",
-    fontWeight: "600"
-  },
-  authContainer: {
+  card: {
     width: "100%",
-    maxWidth: "520px",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    margin: "auto 0"
+    maxWidth: "380px",
+    padding: "32px 28px",
+    background: "#11161d",
+    border: "1px solid rgba(255, 255, 255, 0.08)",
+    borderRadius: "20px",
+    boxShadow: "0 20px 60px rgba(0, 0, 0, 0.55)"
   },
-  logoWrapper: {
+  subtitle: {
+    textAlign: "center",
+    color: "#8b949e",
+    fontSize: "14px",
+    margin: "-8px 0 22px 0"
+  },
+  successBox: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    padding: "10px 12px",
+    borderRadius: "10px",
+    background: "rgba(24, 201, 115, 0.1)",
+    border: "1px solid rgba(24, 201, 115, 0.3)",
+    color: "#6ee7b7",
+    fontSize: "12.5px",
     marginBottom: "14px"
   },
-  logoRing: {
-    width: "64px",
-    height: "64px",
-    borderRadius: "50%",
-    background: "rgba(37, 99, 235, 0.06)",
-    border: "2px solid rgba(37, 99, 235, 0.35)",
-    boxShadow: "0 0 25px rgba(37, 99, 235, 0.25)",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  brandTitle: {
-    fontSize: "28px",
-    fontWeight: "800",
-    letterSpacing: "0.2px",
-    color: "#ffffff",
-    marginBottom: "6px"
-  },
-  brandSubtitle: {
-    fontSize: "13px",
-    color: "#94a3b8",
-    textAlign: "center",
-    marginBottom: "20px"
-  },
-  savedProfilesSection: {
-    width: "100%",
-    background: "#0c1322",
-    border: "1px solid rgba(255, 255, 255, 0.07)",
-    borderRadius: "14px",
-    padding: "12px 16px",
-    marginBottom: "14px",
-    display: "flex",
-    flexDirection: "column",
-    gap: "8px"
-  },
-  sectionLabel: {
-    fontSize: "10px",
-    fontWeight: "700",
-    fontFamily: "var(--font-mono)",
-    color: "#64748b",
-    letterSpacing: "0.8px"
-  },
-  profilesRow: {
+  profileList: {
     display: "flex",
     flexWrap: "wrap",
-    gap: "8px"
+    gap: "8px",
+    marginBottom: "18px",
+    justifyContent: "center"
   },
   profilePill: {
     display: "inline-flex",
     alignItems: "center",
-    gap: "6px",
-    padding: "5px 12px",
-    borderRadius: "20px",
-    fontSize: "11.5px",
+    gap: "8px",
+    padding: "6px 10px 6px 6px",
+    borderRadius: "9999px",
+    border: "1px solid rgba(255, 255, 255, 0.1)",
+    fontSize: "13px",
     fontWeight: "600",
-    border: "1px solid",
     cursor: "pointer",
-    transition: "all 0.18s ease"
+    maxWidth: "100%"
   },
-  newIdentityBtn: {
+  avatarDot: {
+    width: "24px",
+    height: "24px",
+    borderRadius: "50%",
+    background: "rgba(24, 201, 115, 0.18)",
+    color: "#18c973",
     display: "inline-flex",
     alignItems: "center",
-    gap: "6px",
-    padding: "5px 12px",
-    borderRadius: "20px",
-    fontSize: "11.5px",
-    fontWeight: "600",
-    border: "1px solid rgba(37, 99, 235, 0.25)",
-    background: "rgba(37, 99, 235, 0.05)",
-    color: "#3b82f6",
-    cursor: "pointer",
-    transition: "all 0.18s ease"
+    justifyContent: "center",
+    fontSize: "12px",
+    fontWeight: "700",
+    flexShrink: 0
   },
-  enclaveStatusBanner: {
-    width: "100%",
-    display: "flex",
+  removeProfile: {
+    color: "#6e7681",
+    display: "inline-flex",
     alignItems: "center",
-    gap: "8px",
-    padding: "10px 14px",
-    borderRadius: "10px",
-    border: "1px solid rgba(16, 185, 129, 0.3)",
-    background: "rgba(16, 185, 129, 0.06)",
-    fontSize: "11px",
-    fontWeight: "600",
-    marginBottom: "16px",
-    fontFamily: "var(--font-sans)"
+    padding: "2px"
   },
   form: {
-    width: "100%",
     display: "flex",
     flexDirection: "column",
-    gap: "12px"
+    gap: "14px"
   },
-  inputGroup: {
+  field: {
     display: "flex",
     flexDirection: "column",
-    gap: "5px"
+    gap: "6px"
   },
-  inputLabel: {
-    fontSize: "11px",
+  label: {
+    fontSize: "12.5px",
     fontWeight: "600",
-    color: "#94a3b8",
-    paddingLeft: "2px"
+    color: "#c9d1d9"
   },
-  inputWrapper: {
+  passwordWrap: {
     position: "relative",
-    display: "flex",
-    alignItems: "center",
-    background: "#080c16",
-    border: "1px solid rgba(255, 255, 255, 0.12)",
-    borderRadius: "12px",
-    padding: "0 14px",
-    height: "42px",
-    transition: "border-color 0.2s ease"
-  },
-  inputPrefix: {
-    color: "#3b82f6",
-    fontWeight: "700",
-    fontSize: "14px",
-    marginRight: "8px"
-  },
-  inputIcon: {
-    marginRight: "10px"
-  },
-  textInput: {
-    flex: 1,
-    background: "transparent",
-    border: "none",
-    color: "#ffffff",
-    fontSize: "13.5px",
-    fontFamily: "var(--font-sans)",
-    outline: "none"
-  },
-  clearBtn: {
-    background: "transparent",
-    border: "none",
-    cursor: "pointer",
-    padding: "4px"
-  },
-  eyeBtn: {
-    background: "transparent",
-    border: "none",
-    cursor: "pointer",
-    padding: "4px",
     display: "flex",
     alignItems: "center"
   },
-  microtextRow: {
-    fontSize: "11px",
-    color: "#64748b",
-    paddingLeft: "2px",
-    fontFamily: "var(--font-mono)"
-  },
-  errorAlert: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    background: "rgba(244, 63, 94, 0.1)",
-    border: "1px solid rgba(244, 63, 94, 0.3)",
-    padding: "10px 14px",
-    borderRadius: "10px",
-    color: "#f43f5e",
-    fontSize: "12px"
-  },
-  successAlert: {
+  input: {
     width: "100%",
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    background: "rgba(16, 185, 129, 0.12)",
-    border: "1px solid rgba(16, 185, 129, 0.35)",
-    padding: "10px 14px",
+    padding: "11px 14px",
+    background: "#090c10",
+    border: "1px solid rgba(255, 255, 255, 0.12)",
     borderRadius: "10px",
-    color: "#10b981",
-    fontSize: "12px",
-    fontWeight: "600",
-    marginBottom: "12px"
+    color: "#f8fafc",
+    fontSize: "14px",
+    outline: "none",
+    boxSizing: "border-box"
   },
-  submitBtn: {
-    width: "100%",
-    height: "44px",
-    background: "#3b82f6",
+  eyeBtn: {
+    position: "absolute",
+    right: "10px",
+    background: "transparent",
     border: "none",
-    borderRadius: "12px",
-    color: "#06080f",
-    fontSize: "12.5px",
-    fontWeight: "800",
-    letterSpacing: "0.5px",
+    color: "#6e7681",
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    padding: "4px"
+  },
+  errorBox: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    padding: "10px 12px",
+    borderRadius: "10px",
+    background: "rgba(244, 63, 94, 0.1)",
+    border: "1px solid rgba(244, 63, 94, 0.35)",
+    color: "#fda4af",
+    fontSize: "12.5px"
+  },
+  primaryBtn: {
+    marginTop: "6px",
+    width: "100%",
+    padding: "12px 16px",
+    borderRadius: "10px",
+    border: "none",
+    background: "#18c973",
+    color: "#06140d",
+    fontSize: "14.5px",
+    fontWeight: "700",
+    cursor: "pointer",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: "8px",
-    marginTop: "6px",
-    transition: "all 0.2s ease",
-    boxShadow: "0 0 20px rgba(37, 99, 235, 0.3)"
+    gap: "8px"
   },
   footerRow: {
-    width: "100%",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: "10px",
-    marginTop: "16px"
+    marginTop: "20px",
+    textAlign: "center",
+    fontSize: "13px"
   },
-  modeSwitch: {
-    fontSize: "12.5px",
-    color: "#94a3b8"
-  },
-  switchLink: {
+  linkBtn: {
     background: "transparent",
     border: "none",
-    color: "#3b82f6",
-    fontWeight: "700",
+    color: "#18c973",
+    fontWeight: "600",
+    fontSize: "13px",
     cursor: "pointer",
-    textDecoration: "underline",
-    paddingLeft: "4px"
+    padding: 0
   },
-  demoShortcutRow: {
+  drawerBackdrop: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(0, 0, 0, 0.6)",
+    zIndex: 100,
+    display: "flex",
+    justifyContent: "flex-end"
+  },
+  drawer: {
+    width: "100%",
+    maxWidth: "320px",
+    height: "100%",
+    background: "#11161d",
+    borderLeft: "1px solid rgba(255, 255, 255, 0.08)",
+    display: "flex",
+    flexDirection: "column",
+    padding: "18px"
+  },
+  drawerHeader: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
-    paddingTop: "10px",
-    borderTop: "1px solid rgba(255, 255, 255, 0.06)",
-    width: "100%",
-    justifyContent: "center"
+    justifyContent: "space-between",
+    paddingBottom: "14px",
+    borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+    marginBottom: "16px"
   },
-  demoLabel: {
-    fontSize: "11px",
-    color: "#64748b",
-    fontFamily: "var(--font-mono)"
-  },
-  demoBtn: {
-    background: "rgba(255, 255, 255, 0.05)",
-    border: "1px solid rgba(255, 255, 255, 0.1)",
-    color: "#cbd5e1",
-    borderRadius: "16px",
-    padding: "4px 10px",
-    fontSize: "11px",
+  closeBtn: {
+    background: "transparent",
+    border: "none",
+    color: "#9ca3af",
     cursor: "pointer",
-    transition: "all 0.15s ease"
+    display: "flex",
+    padding: "4px"
+  },
+  drawerBody: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+    overflowY: "auto"
+  },
+  infoCard: {
+    background: "#090c10",
+    border: "1px solid rgba(255, 255, 255, 0.07)",
+    borderRadius: "12px",
+    padding: "12px 14px"
+  },
+  infoTitle: {
+    display: "flex",
+    alignItems: "center",
+    gap: "7px",
+    fontSize: "12.5px",
+    fontWeight: "700",
+    color: "#f8fafc",
+    marginBottom: "4px"
+  },
+  infoText: {
+    margin: 0,
+    fontSize: "12px",
+    color: "#8b949e",
+    lineHeight: 1.5
+  },
+  drawerActionBtn: {
+    background: "rgba(255, 255, 255, 0.06)",
+    border: "1px solid rgba(255, 255, 255, 0.12)",
+    borderRadius: "8px",
+    padding: "8px 12px",
+    color: "#f8fafc",
+    fontSize: "12px",
+    fontWeight: "600",
+    cursor: "pointer"
   }
 };
