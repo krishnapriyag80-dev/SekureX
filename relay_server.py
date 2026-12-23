@@ -10,19 +10,55 @@ Inviolable Architectural Rules:
 """
 
 import asyncio
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, status, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, status, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from database import RelayDatabase, DEFAULT_DB_PATH
+
+# Abuse-protection limits (strictly in-memory; ZERO IP logging, ZERO disk persistence)
+MAX_CIPHER_BLOB_BYTES = int(os.environ.get("MAX_CIPHER_BLOB_BYTES", str(10 * 1024 * 1024)))  # 10 MB
+RATE_LIMIT_WINDOW_SECONDS = 60
+RATE_LIMIT_MAX_DEPOSITS_PER_QUEUE = int(os.environ.get("RATE_LIMIT_PER_QUEUE", "60"))
+MAX_TTL_SECONDS = 604800  # 7 days max
+QUEUE_ID_REGEX = re.compile(r"^[0-9a-f]{8,128}$")
+
+
+class BlindRateLimiter:
+    """In-memory per-queue sliding-window rate limiter. Never tracks or stores IPs."""
+
+    def __init__(self, max_events: int, window_seconds: int):
+        self.max_events = max_events
+        self.window_seconds = window_seconds
+        self.events: Dict[str, deque] = defaultdict(deque)
+
+    def allow(self, queue_id: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        bucket = self.events[queue_id]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_events:
+            return False
+        bucket.append(now)
+        if len(self.events) > 5000:
+            stale = [k for k, v in self.events.items() if not v or v[-1] < cutoff]
+            for k in stale:
+                del self.events[k]
+        return True
+
+
+deposit_limiter = BlindRateLimiter(RATE_LIMIT_MAX_DEPOSITS_PER_QUEUE, RATE_LIMIT_WINDOW_SECONDS)
 
 # SQLite ephemeral database instance
 db = RelayDatabase(DEFAULT_DB_PATH)
@@ -118,6 +154,14 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
 # --- Pydantic Data Models ---
 
 class BlindDepositIn(BaseModel):
@@ -188,6 +232,24 @@ async def blind_deposit(entry: BlindDepositIn) -> BlindDepositOut:
     Otherwise, temporarily buffers in SQLite until fetched or TTL expires.
     """
     clean_qid = entry.queue_id.strip().lower()
+    if not QUEUE_ID_REGEX.match(clean_qid):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="queue_id must be 8-128 lowercase hexadecimal characters.",
+        )
+
+    if len(entry.cipher_blob.encode("utf-8")) > MAX_CIPHER_BLOB_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"cipher_blob exceeds maximum allowed size ({MAX_CIPHER_BLOB_BYTES} bytes).",
+        )
+
+    if not deposit_limiter.allow(clean_qid):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded for this blind queue. Please retry shortly.",
+        )
+
     now = time.time()
 
     envelope_payload = {
@@ -208,8 +270,8 @@ async def blind_deposit(entry: BlindDepositIn) -> BlindDepositOut:
                 timestamp=now,
             )
 
-    # 2. Recipient offline: store in SQLite ephemeral queue
-    ttl = entry.ttl if entry.ttl and entry.ttl > 0 else 86400
+    # 2. Recipient offline: store in SQLite ephemeral queue (TTL clamped to 7 days max)
+    ttl = min(max(entry.ttl or 86400, 1), MAX_TTL_SECONDS)
     db.deposit(clean_qid, entry.cipher_blob, ttl)
 
     return BlindDepositOut(

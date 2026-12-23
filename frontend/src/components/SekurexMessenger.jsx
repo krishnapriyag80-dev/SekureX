@@ -66,6 +66,14 @@ import {
   deriveQueueId,
   deriveSafetyNumber
 } from "../crypto/cryptoEngine";
+import {
+  parseRatchetEnvelope,
+  ratchetEncryptMessage,
+  ratchetDecryptMessage,
+  serializeRatchetState,
+  deserializeRatchetState,
+  getRatchetSummary
+} from "../crypto/doubleRatchet";
 import { relayPool } from "../services/relayPool";
 import TrustInspectorModal from "./TrustInspectorModal";
 import GuardianRecoveryModal from "./GuardianRecoveryModal";
@@ -163,6 +171,99 @@ export default function SekurexMessenger({
   const myQueueId = currentUser?.queueId || (currentUser?.publicKeyBytes
     ? deriveQueueId(currentUser.publicKeyBytes)
     : (currentUser?.publicKeyHex ? deriveQueueId(currentUser.publicKeyHex) : deriveQueueId(defaultSovereignId)));
+  const ratchetStorageKey = `sekurex_ratchet_${defaultSovereignId}`;
+  const ratchetMapRef = useRef({});
+
+  // Load persisted Double Ratchet v3 session states for this sovereign identity
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(ratchetStorageKey);
+      ratchetMapRef.current = raw ? JSON.parse(raw) : {};
+    } catch {
+      ratchetMapRef.current = {};
+    }
+  }, [ratchetStorageKey]);
+
+  const getPeerRatchetState = useCallback((peerHex) => {
+    const clean = (peerHex || "").toLowerCase().trim();
+    if (!clean || !ratchetMapRef.current[clean]) return null;
+    try {
+      return deserializeRatchetState(ratchetMapRef.current[clean]);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const savePeerRatchetState = useCallback((peerHex, nextState) => {
+    const clean = (peerHex || "").toLowerCase().trim();
+    if (!clean || !nextState) return;
+    ratchetMapRef.current = {
+      ...ratchetMapRef.current,
+      [clean]: serializeRatchetState(nextState)
+    };
+    try {
+      localStorage.setItem(ratchetStorageKey, JSON.stringify(ratchetMapRef.current));
+    } catch (err) {
+      console.warn("Ratchet state persist warning:", err);
+    }
+  }, [ratchetStorageKey]);
+
+  const resetPeerRatchetState = useCallback((peerHex) => {
+    const clean = (peerHex || "").toLowerCase().trim();
+    if (!clean) return;
+    const copy = { ...ratchetMapRef.current };
+    delete copy[clean];
+    ratchetMapRef.current = copy;
+    try {
+      localStorage.setItem(ratchetStorageKey, JSON.stringify(copy));
+    } catch {}
+  }, [ratchetStorageKey]);
+
+  const decryptIncomingEnvelope = useCallback(async (envelope) => {
+    if (!currentUser?.privateKeyBytes) {
+      return { text: "🔐 [Encrypted Payload]", authenticated: false, protocol: "locked", senderPubHex: null, dhStep: 0, msgNum: 0 };
+    }
+    const v3Header = parseRatchetEnvelope(envelope);
+    if (v3Header && myPublicKeyHex) {
+      const peerHex = (v3Header.sender_pub || "").toLowerCase();
+      const existing = getPeerRatchetState(peerHex);
+      const res = ratchetDecryptMessage(
+        currentUser.privateKeyBytes,
+        myPublicKeyHex,
+        existing,
+        envelope
+      );
+      if (res.nextState) {
+        savePeerRatchetState(peerHex, res.nextState);
+        const summary = getRatchetSummary(res.nextState);
+        setSessions((prev) =>
+          prev.map((s) =>
+            (s.publicKeyHex || "").toLowerCase() === peerHex || s.sovereignId === peerHex
+              ? { ...s, ratchetState: summary }
+              : s
+          )
+        );
+      }
+      return {
+        text: res.plaintext,
+        authenticated: true,
+        protocol: res.protocol,
+        senderPubHex: res.senderPubHex,
+        dhStep: res.dhStep,
+        msgNum: res.msgNum
+      };
+    }
+    const legacyText = await clientDecryptMessage(currentUser, envelope);
+    return {
+      text: legacyText,
+      authenticated: false,
+      protocol: "X25519-Static-v2",
+      senderPubHex: null,
+      dhStep: 0,
+      msgNum: 0
+    };
+  }, [currentUser, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
+
   const defaultDeviceId = currentUser?.wallet
     ? `${currentUser.wallet.slice(0, 10)}...${currentUser.wallet.slice(-8)}`
     : "0adbc56e...2307a823";
@@ -468,10 +569,14 @@ export default function SekurexMessenger({
             let incomingSenderId = envelope.sender_id || null;
             let incomingSenderName = null;
             let incomingSenderPublicKeyHex = null;
+            let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
               if (currentUser?.privateKeyBytes) {
-                recoveredText = await clientDecryptMessage(currentUser, envelope);
+                const decRes = await decryptIncomingEnvelope(envelope);
+                recoveredText = decRes.text;
+                decMeta = decRes;
+                if (decRes.senderPubHex) incomingSenderPublicKeyHex = decRes.senderPubHex;
                 try {
                   const parsed = JSON.parse(recoveredText);
                   if (parsed && typeof parsed === "object") {
@@ -484,7 +589,9 @@ export default function SekurexMessenger({
                     incomingVoiceNote = parsed.voiceNote || null;
                     if (parsed.senderId) incomingSenderId = parsed.senderId;
                     if (parsed.senderName) incomingSenderName = parsed.senderName;
-                    if (parsed.senderPublicKeyHex) incomingSenderPublicKeyHex = parsed.senderPublicKeyHex;
+                    if (!incomingSenderPublicKeyHex && parsed.senderPublicKeyHex) {
+                      incomingSenderPublicKeyHex = parsed.senderPublicKeyHex;
+                    }
                   }
                 } catch {
                   if (
@@ -498,7 +605,7 @@ export default function SekurexMessenger({
               }
             } catch (decErr) {
               console.warn("Client decryption notice:", decErr);
-              recoveredText = "⚠️ [Encrypted Payload • Decryption Error]";
+              recoveredText = "⚠️ [Encrypted Payload • Authentication Failed]";
             }
 
             const senderId = incomingSenderId || envelope.sender_id || "peer";
@@ -521,7 +628,11 @@ export default function SekurexMessenger({
                 payload_ciphertext: envelope.payload_ciphertext,
                 sender: senderId,
                 recipient: myQueueId,
-                timestamp: envelope.timestamp
+                timestamp: envelope.timestamp,
+                protocol: decMeta.protocol,
+                authenticated: decMeta.authenticated,
+                dhStep: decMeta.dhStep,
+                msgNum: decMeta.msgNum
               }
             };
 
@@ -642,10 +753,14 @@ export default function SekurexMessenger({
             let incomingSenderId = null;
             let incomingSenderName = null;
             let incomingSenderPublicKeyHex = null;
+            let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
               if (currentUser?.privateKeyBytes) {
-                recoveredText = await clientDecryptMessage(currentUser, env);
+                const decRes = await decryptIncomingEnvelope(env);
+                recoveredText = decRes.text;
+                decMeta = decRes;
+                if (decRes.senderPubHex) incomingSenderPublicKeyHex = decRes.senderPubHex;
                 try {
                   const parsed = JSON.parse(recoveredText);
                   if (parsed && typeof parsed === "object") {
@@ -658,7 +773,9 @@ export default function SekurexMessenger({
                     incomingVoiceNote = parsed.voiceNote || null;
                     if (parsed.senderId) incomingSenderId = parsed.senderId;
                     if (parsed.senderName) incomingSenderName = parsed.senderName;
-                    if (parsed.senderPublicKeyHex) incomingSenderPublicKeyHex = parsed.senderPublicKeyHex;
+                    if (!incomingSenderPublicKeyHex && parsed.senderPublicKeyHex) {
+                      incomingSenderPublicKeyHex = parsed.senderPublicKeyHex;
+                    }
                   }
                 } catch {
                   if (
@@ -672,7 +789,7 @@ export default function SekurexMessenger({
               }
             } catch (decErr) {
               console.warn("Polling decryption notice:", decErr);
-              recoveredText = "⚠️ [Encrypted Payload • Decryption Error]";
+              recoveredText = "⚠️ [Encrypted Payload • Authentication Failed]";
             }
 
             const senderId = incomingSenderId || "peer";
@@ -692,7 +809,11 @@ export default function SekurexMessenger({
               meta: {
                 sender: senderId,
                 recipient: myQueueId,
-                timestamp: env.created_at
+                timestamp: env.created_at,
+                protocol: decMeta.protocol,
+                authenticated: decMeta.authenticated,
+                dhStep: decMeta.dhStep,
+                msgNum: decMeta.msgNum
               }
             };
 
@@ -1373,7 +1494,27 @@ export default function SekurexMessenger({
         };
         const rawPlaintext = JSON.stringify(payloadObject);
 
-        const encrypted = await clientEncryptMessage(recipientTarget, rawPlaintext);
+        let encrypted;
+        let sendRatchetSummary = null;
+        const peerKeyHex = bufferToHex(recipientTarget.publicKeyBytes);
+        if (!currentSession.isGroup && currentUser?.privateKeyBytes && myPublicKeyHex) {
+          const existingRatchet = getPeerRatchetState(peerKeyHex);
+          const drOut = ratchetEncryptMessage(
+            currentUser.privateKeyBytes,
+            myPublicKeyHex,
+            recipientTarget.publicKeyBytes,
+            existingRatchet,
+            rawPlaintext
+          );
+          encrypted = drOut.envelope;
+          savePeerRatchetState(peerKeyHex, drOut.nextState);
+          sendRatchetSummary = getRatchetSummary(drOut.nextState);
+          setSessions((prev) =>
+            prev.map((s) => (s.id === currentSessionId ? { ...s, ratchetState: sendRatchetSummary } : s))
+          );
+        } else {
+          encrypted = await clientEncryptMessage(recipientTarget, rawPlaintext);
+        }
         kemCiphertextHex = encrypted.kem_ciphertext;
         nonceHex = encrypted.nonce;
         payloadCiphertextHex = encrypted.payload_ciphertext;
@@ -1427,6 +1568,10 @@ export default function SekurexMessenger({
                       nonce: nonceHex,
                       payload_ciphertext: payloadCiphertextHex,
                       sha256Hash: sha256Digest,
+                      protocol: encrypted.meta?.protocol || "X25519-Static-v2",
+                      authenticated: !!encrypted.meta?.authenticated,
+                      dhStep: sendRatchetSummary?.step || encrypted.meta?.dhStep || 0,
+                      msgNum: encrypted.meta?.msgNum || 0,
                       onChainAudit
                     }
                   }
@@ -5318,46 +5463,80 @@ export default function SekurexMessenger({
               </button>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "20px" }}>
-              <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px" }}>
-                <div style={{ fontSize: "11px", color: "#64748b" }}>RATCHET TURNAROUND STEP</div>
-                <div style={{ fontSize: "16px", fontWeight: "700", color: "#3b82f6" }}>
-                  Step #{activeSession.ratchetState?.step || 1}
-                </div>
-              </div>
-              <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px" }}>
-                <div style={{ fontSize: "11px", color: "#64748b" }}>ROOT KEY (RK)</div>
-                <div style={{ fontSize: "12px", fontFamily: "'JetBrains Mono', monospace", color: "#e2e8f0" }}>
-                  {activeSession.ratchetState?.rootKey || "0x7f48a1...92b0c1"}
-                </div>
-              </div>
-            </div>
+            {(() => {
+              const peerHex =
+                activeSession.publicKeyHex?.length === 64
+                  ? activeSession.publicKeyHex
+                  : activeSession.publicKeyBase64
+                    ? bufferToHex(base64ToBuffer(activeSession.publicKeyBase64))
+                    : "";
+              const liveSummary = getRatchetSummary(getPeerRatchetState(peerHex));
+              return (
+                <>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "20px" }}>
+                    <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px" }}>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>PROTOCOL & AUTHENTICATION</div>
+                      <div style={{ fontSize: "13px", fontWeight: "700", color: liveSummary.forwardSecrecy ? "#10b981" : "#3b82f6" }}>
+                        {liveSummary.protocol} {liveSummary.forwardSecrecy ? "• DH Forward Secrecy Active" : "• Bootstrap Pending Reply"}
+                      </div>
+                    </div>
+                    <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px", display: "flex", justifyContent: "space-between", gap: "12px" }}>
+                      <div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>DH STEP</div>
+                        <div style={{ fontSize: "16px", fontWeight: "700", color: "#3b82f6" }}>#{liveSummary.step}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>SENT (Ns)</div>
+                        <div style={{ fontSize: "16px", fontWeight: "700", color: "#e2e8f0" }}>{liveSummary.ns}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>RECV (Nr)</div>
+                        <div style={{ fontSize: "16px", fontWeight: "700", color: "#e2e8f0" }}>{liveSummary.nr}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>SKIPPED</div>
+                        <div style={{ fontSize: "16px", fontWeight: "700", color: "#f59e0b" }}>{liveSummary.skippedCount}</div>
+                      </div>
+                    </div>
+                    <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px" }}>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>ROOT KEY (SHA-256 FINGERPRINT)</div>
+                      <div style={{ fontSize: "12px", fontFamily: "'JetBrains Mono', monospace", color: "#e2e8f0" }}>
+                        {liveSummary.rootKey}
+                      </div>
+                    </div>
+                  </div>
 
-            <button
-              onClick={() => {
-                setSessions((prev) =>
-                  prev.map((s) =>
-                    s.id === activeSession.id
-                      ? { ...s, ratchetState: { ...s.ratchetState, step: (s.ratchetState?.step || 1) + 1 } }
-                      : s
-                  )
-                );
-                setShowRatchetModal(false);
-              }}
-              style={{
-                width: "100%",
-                background: "#3b82f6",
-                border: "none",
-                borderRadius: "10px",
-                padding: "11px",
-                color: "#05131e",
-                fontWeight: "800",
-                fontSize: "13px",
-                cursor: "pointer"
-              }}
-            >
-              Rotate Ratchet Now
-            </button>
+                  <button
+                    onClick={() => {
+                      if (peerHex && window.confirm("Reset the Double Ratchet session with this contact? The next message will start a fresh authenticated DH handshake.")) {
+                        resetPeerRatchetState(peerHex);
+                        setSessions((prev) =>
+                          prev.map((s) =>
+                            s.id === activeSession.id
+                              ? { ...s, ratchetState: getRatchetSummary(null) }
+                              : s
+                          )
+                        );
+                        setShowRatchetModal(false);
+                      }
+                    }}
+                    style={{
+                      width: "100%",
+                      background: "#3b82f6",
+                      border: "none",
+                      borderRadius: "10px",
+                      padding: "11px",
+                      color: "#05131e",
+                      fontWeight: "800",
+                      fontSize: "13px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    Reset Ratchet Session
+                  </button>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
