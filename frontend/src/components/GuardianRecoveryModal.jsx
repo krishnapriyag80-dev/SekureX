@@ -321,7 +321,7 @@ export default function GuardianRecoveryModal({ currentUser, onClose, onIdentity
                     type="text"
                     value={share}
                     onChange={(e) => handleShareChange(idx, e.target.value)}
-                    placeholder={`Paste Armored Share (CYP-SHARE-${idx + 1})...`}
+                    placeholder={`Paste Armored Share (SEK-SHARE-${idx + 1}-${thresholdM}-...)...`}
                     style={{
                       flex: 1,
                       background: "#060d16",

@@ -68,6 +68,7 @@ import {
 } from "../crypto/cryptoEngine";
 import { relayPool } from "../services/relayPool";
 import TrustInspectorModal from "./TrustInspectorModal";
+import GuardianRecoveryModal from "./GuardianRecoveryModal";
 import AttackLab from "./AttackLab";
 import KeyRegistryView from "./KeyRegistryView";
 import AuditTrailView from "./AuditTrailView";
@@ -353,6 +354,7 @@ export default function SekurexMessenger({
   const qrScanAnimRef = useRef(null);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [showRatchetModal, setShowRatchetModal] = useState(false);
+  const [showRecoveryModal, setShowRecoveryModal] = useState(false);
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [newChatType, setNewChatType] = useState("direct"); // "direct" | "group"
   const [inspectingMessage, setInspectingMessage] = useState(null);
@@ -4258,6 +4260,37 @@ export default function SekurexMessenger({
                       </button>
                     </div>
 
+                    {/* Guardian Social Recovery (Shamir GF(257) Key Backup) */}
+                    <div style={{ background: "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.3)", padding: "16px", borderRadius: "12px", marginTop: "12px" }}>
+                      <h4 style={{ fontSize: "14px", fontWeight: "800", color: "#10b981", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <ShieldCheck size={16} />
+                        Guardian Key Recovery (Shamir Backup)
+                      </h4>
+                      <p style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "12px" }}>
+                        Split your unlocked 32-byte Curve25519 private key into M-of-N armored shares over GF(257) so trusted guardians can reconstruct it offline with zero server custody.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowRecoveryModal(true)}
+                        style={{
+                          background: "#10b981",
+                          border: "none",
+                          borderRadius: "8px",
+                          padding: "10px 16px",
+                          color: "#05131e",
+                          fontWeight: "800",
+                          fontSize: "12.5px",
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px"
+                        }}
+                      >
+                        <Key size={14} />
+                        Open Shamir Key Backup & Recovery
+                      </button>
+                    </div>
+
                     {/* 1-Tap Panic Wipe Button */}
                     <div style={{ background: "rgba(244, 63, 94, 0.15)", border: "1px solid rgba(244, 63, 94, 0.4)", padding: "16px", borderRadius: "12px", marginTop: "12px" }}>
                       <h4 style={{ fontSize: "14px", fontWeight: "800", color: "#f43f5e", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
@@ -5334,6 +5367,14 @@ export default function SekurexMessenger({
         <TrustInspectorModal
           message={inspectingMessage}
           onClose={() => setInspectingMessage(null)}
+        />
+      )}
+
+      {/* Guardian Social Recovery (M-of-N Shamir GF(257)) Modal */}
+      {showRecoveryModal && (
+        <GuardianRecoveryModal
+          currentUser={currentUser}
+          onClose={() => setShowRecoveryModal(false)}
         />
       )}
 
