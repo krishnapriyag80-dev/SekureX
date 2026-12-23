@@ -72,7 +72,9 @@ import {
   ratchetDecryptMessage,
   serializeRatchetState,
   deserializeRatchetState,
-  getRatchetSummary
+  getRatchetSummary,
+  encryptRatchetMapAtRest,
+  decryptRatchetMapAtRest
 } from "../crypto/doubleRatchet";
 import { relayPool } from "../services/relayPool";
 import TrustInspectorModal from "./TrustInspectorModal";
@@ -174,15 +176,39 @@ export default function SekurexMessenger({
   const ratchetStorageKey = `sekurex_ratchet_${defaultSovereignId}`;
   const ratchetMapRef = useRef({});
 
-  // Load persisted Double Ratchet v3 session states for this sovereign identity
+  // Load persisted Double Ratchet v3 session states (AES-256-GCM encrypted at rest)
   useEffect(() => {
+    if (!currentUser?.privateKeyBytes) {
+      ratchetMapRef.current = {};
+      return;
+    }
     try {
       const raw = localStorage.getItem(ratchetStorageKey);
-      ratchetMapRef.current = raw ? JSON.parse(raw) : {};
-    } catch {
+      ratchetMapRef.current = raw ? decryptRatchetMapAtRest(raw, currentUser.privateKeyBytes) : {};
+      // Upgrade legacy plaintext entry to encrypted-at-rest immediately
+      if (raw && !raw.includes('"v1-aes256gcm"')) {
+        localStorage.setItem(
+          ratchetStorageKey,
+          encryptRatchetMapAtRest(ratchetMapRef.current, currentUser.privateKeyBytes)
+        );
+      }
+    } catch (err) {
+      console.warn("Encrypted ratchet store load failed:", err);
       ratchetMapRef.current = {};
     }
-  }, [ratchetStorageKey]);
+  }, [ratchetStorageKey, currentUser]);
+
+  const persistRatchetMap = useCallback((mapObj) => {
+    if (!currentUser?.privateKeyBytes) return;
+    try {
+      localStorage.setItem(
+        ratchetStorageKey,
+        encryptRatchetMapAtRest(mapObj, currentUser.privateKeyBytes)
+      );
+    } catch (err) {
+      console.warn("Ratchet state persist warning:", err);
+    }
+  }, [ratchetStorageKey, currentUser]);
 
   const getPeerRatchetState = useCallback((peerHex) => {
     const clean = (peerHex || "").toLowerCase().trim();
@@ -197,16 +223,13 @@ export default function SekurexMessenger({
   const savePeerRatchetState = useCallback((peerHex, nextState) => {
     const clean = (peerHex || "").toLowerCase().trim();
     if (!clean || !nextState) return;
-    ratchetMapRef.current = {
+    const updated = {
       ...ratchetMapRef.current,
       [clean]: serializeRatchetState(nextState)
     };
-    try {
-      localStorage.setItem(ratchetStorageKey, JSON.stringify(ratchetMapRef.current));
-    } catch (err) {
-      console.warn("Ratchet state persist warning:", err);
-    }
-  }, [ratchetStorageKey]);
+    ratchetMapRef.current = updated;
+    persistRatchetMap(updated);
+  }, [persistRatchetMap]);
 
   const resetPeerRatchetState = useCallback((peerHex) => {
     const clean = (peerHex || "").toLowerCase().trim();
@@ -214,10 +237,8 @@ export default function SekurexMessenger({
     const copy = { ...ratchetMapRef.current };
     delete copy[clean];
     ratchetMapRef.current = copy;
-    try {
-      localStorage.setItem(ratchetStorageKey, JSON.stringify(copy));
-    } catch {}
-  }, [ratchetStorageKey]);
+    persistRatchetMap(copy);
+  }, [persistRatchetMap]);
 
   const decryptIncomingEnvelope = useCallback(async (envelope) => {
     if (!currentUser?.privateKeyBytes) {
@@ -584,9 +605,18 @@ export default function SekurexMessenger({
                       handleIncomingCallSignal(parsed.callSignal, parsed.senderId || envelope.sender_id, parsed.senderName);
                       return;
                     }
-                    recoveredText = parsed.text || "";
-                    incomingAttachment = parsed.attachment || null;
-                    incomingVoiceNote = parsed.voiceNote || null;
+                    // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
+                    const claimedKeyWs = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
+                    if (!decMeta.authenticated && claimedKeyWs && ratchetMapRef.current[claimedKeyWs]) {
+                      console.warn("Blocked unauthenticated v2 downgrade message claiming paired peer:", claimedKeyWs);
+                      recoveredText = "⚠️ [Blocked: Unauthenticated v2 downgrade attempt]";
+                      incomingAttachment = null;
+                      incomingVoiceNote = null;
+                    } else {
+                      recoveredText = parsed.text || "";
+                      incomingAttachment = parsed.attachment || null;
+                      incomingVoiceNote = parsed.voiceNote || null;
+                    }
                     if (parsed.senderId) incomingSenderId = parsed.senderId;
                     if (parsed.senderName) incomingSenderName = parsed.senderName;
                     if (!incomingSenderPublicKeyHex && parsed.senderPublicKeyHex) {
@@ -768,9 +798,18 @@ export default function SekurexMessenger({
                       handleIncomingCallSignal(parsed.callSignal, parsed.senderId, parsed.senderName);
                       continue;
                     }
-                    recoveredText = parsed.text || "";
-                    incomingAttachment = parsed.attachment || null;
-                    incomingVoiceNote = parsed.voiceNote || null;
+                    // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
+                    const claimedKeyPoll = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
+                    if (!decMeta.authenticated && claimedKeyPoll && ratchetMapRef.current[claimedKeyPoll]) {
+                      console.warn("Blocked unauthenticated v2 downgrade message claiming paired peer:", claimedKeyPoll);
+                      recoveredText = "⚠️ [Blocked: Unauthenticated v2 downgrade attempt]";
+                      incomingAttachment = null;
+                      incomingVoiceNote = null;
+                    } else {
+                      recoveredText = parsed.text || "";
+                      incomingAttachment = parsed.attachment || null;
+                      incomingVoiceNote = parsed.voiceNote || null;
+                    }
                     if (parsed.senderId) incomingSenderId = parsed.senderId;
                     if (parsed.senderName) incomingSenderName = parsed.senderName;
                     if (!incomingSenderPublicKeyHex && parsed.senderPublicKeyHex) {
@@ -3654,6 +3693,32 @@ export default function SekurexMessenger({
                       marginTop: "4px"
                     }}
                   >
+                    {msg.meta?.protocol === "X25519-DoubleRatchet-v3" && (
+                      <span
+                        title="Authenticated X25519 Double Ratchet v3"
+                        style={{
+                          fontSize: "9px",
+                          fontFamily: "'JetBrains Mono', monospace",
+                          color: "#10b981",
+                          fontWeight: "700"
+                        }}
+                      >
+                        DRv3
+                      </span>
+                    )}
+                    {!isOutgoing && msg.meta?.protocol === "X25519-Static-v2" && (
+                      <span
+                        title="Legacy unauthenticated v2 envelope"
+                        style={{
+                          fontSize: "9px",
+                          fontFamily: "'JetBrains Mono', monospace",
+                          color: "#f59e0b",
+                          fontWeight: "700"
+                        }}
+                      >
+                        v2
+                      </span>
+                    )}
                     <span
                       style={{
                         fontSize: "10px",

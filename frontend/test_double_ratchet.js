@@ -14,6 +14,8 @@ import {
   serializeRatchetState,
   deserializeRatchetState,
   getRatchetSummary,
+  encryptRatchetMapAtRest,
+  decryptRatchetMapAtRest,
 } from "./src/crypto/doubleRatchet.js";
 
 let passed = 0;
@@ -166,6 +168,29 @@ sAState = simARecv.nextState;
 const simBRecv = ratchetDecryptMessage(sBob.privateKeyBytes, sBob.publicKeyBytes, sBState, simA0.envelope);
 sBState = simBRecv.nextState;
 assert(simARecv.plaintext === "Sim B0" && simBRecv.plaintext === "Sim A0", "Simultaneous first messages both decrypt cleanly");
+
+console.log("\n=== 9. Encrypted-at-Rest Ratchet Storage ===");
+const mapObj = { [bob.publicKeyHex]: serializeRatchetState(aliceState) };
+const encStore = encryptRatchetMapAtRest(mapObj, alice.privateKeyBytes);
+assert(encStore.includes("v1-aes256gcm"), "Ratchet store uses AES-256-GCM envelope");
+assert(!encStore.includes(mapObj[bob.publicKeyHex].rk), "Raw root key is NOT present in encrypted storage");
+const decStore = decryptRatchetMapAtRest(encStore, alice.privateKeyBytes);
+assert(decStore[bob.publicKeyHex].rk === mapObj[bob.publicKeyHex].rk, "Encrypted ratchet store decrypts cleanly with owner key");
+assertThrows(
+  () => decryptRatchetMapAtRest(encStore, eve.privateKeyBytes),
+  "Wrong private key cannot decrypt ratchet store"
+);
+
+console.log("\n=== 10. Post-Reinstall Resync & Boot Replay Protection ===");
+// Replay of Alice's very first bootstrap message A0 must be rejected
+assertThrows(
+  () => ratchetDecryptMessage(bob.privateKeyBytes, bob.publicKeyBytes, bobState, a1.envelope),
+  "Replay of previously seen boot DH key is strictly rejected"
+);
+// Brand-new bootstrap flight after Alice reinstalls with the same identity keypair resyncs cleanly
+const aliceFreshBoot = ratchetEncryptMessage(alice.privateKeyBytes, alice.publicKeyBytes, bob.publicKeyBytes, null, "Alice reinstalled!");
+const bobResynced = ratchetDecryptMessage(bob.privateKeyBytes, bob.publicKeyBytes, bobState, aliceFreshBoot.envelope);
+assert(bobResynced.plaintext === "Alice reinstalled!" && bobResynced.resynced === true, "Brand-new post-reinstall bootstrap resyncs safely");
 
 console.log(`\n================================================================`);
 console.log(`  ALL ${passed} DOUBLE RATCHET v3 SECURITY TESTS PASSED (100%)!`);

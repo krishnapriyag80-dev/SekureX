@@ -39,10 +39,12 @@ import {
 const DR_VERSION = "3";
 const DR_INIT_INFO = new TextEncoder().encode("sekurex-v3-dr-init");
 const DR_RK_INFO = new TextEncoder().encode("sekurex-v3-dr-rk");
+const DR_STORE_INFO = new TextEncoder().encode("sekurex-v3-ratchet-storage");
 const CK_MSG_INPUT = new Uint8Array([0x01]);
 const CK_NEXT_INPUT = new Uint8Array([0x02]);
 const MAX_SKIP = 50;
 const MAX_STORED_SKIPPED = 150;
+const MAX_SEEN_BOOT_DH = 20;
 
 function toKey32(input, label = "key") {
   let bytes;
@@ -194,6 +196,7 @@ export function createInitiatorRatchetState(myIdPrivInput, myIdPubInput, peerIdP
     step: 1,
     bootstrap: true,
     bootRecv: null,
+    seenBootDH: [],
     skipped: {},
   };
 }
@@ -462,6 +465,7 @@ export function ratchetDecryptMessage(myIdPrivInput, myIdPubInput, existingState
         step: 2,
         bootstrap: false,
         bootRecv: null,
+        seenBootDH: [incomingDHB64],
         skipped,
       };
 
@@ -474,6 +478,56 @@ export function ratchetDecryptMessage(myIdPrivInput, myIdPubInput, existingState
         dhStep: nextState.step,
         msgNum: header.n,
         outOfOrder: false,
+      };
+    }
+
+    // Post-reinstall/recovery resync: allow a brand-new authenticated boot flight (n === 0, unseen dh_pub)
+    // while strictly rejecting replay of any previously seen boot dh_pub.
+    if (existingState && !existingState.bootstrap && header.n === 0) {
+      const seenList = Array.isArray(existingState.seenBootDH) ? existingState.seenBootDH : [];
+      if (seenList.includes(incomingDHB64)) {
+        throw new Error("Replay of previous bootstrap handshake rejected.");
+      }
+      const baseRK = kdfInit(myIdPriv, myIdPub, senderIdPub);
+      const dhBoot = x25519.getSharedSecret(myIdPriv, incomingDHPub);
+      const { rk: rk1, ck: ckr1 } = kdfRK(baseRK, dhBoot);
+      const { mk, ck: nextCKR } = kdfCK(ckr1);
+      // Must pass static-DH + AAD + GCM tag before replacing existing session state
+      const plaintext = decryptWithMK(mk, parsed.nonce, parsed.ciphertext, header, queueId);
+
+      const responderDHS = generateDH();
+      const dh2 = x25519.getSharedSecret(responderDHS.priv, incomingDHPub);
+      const { rk: rk2, ck: cks1 } = kdfRK(rk1, dh2);
+      const updatedSeen = [...seenList, incomingDHB64].slice(-MAX_SEEN_BOOT_DH);
+
+      const nextState = {
+        v: DR_VERSION,
+        peerPubHex: senderPubHex,
+        rk: rk2,
+        dhs: responderDHS,
+        dhr: incomingDHPub,
+        cks: cks1,
+        ckr: nextCKR,
+        ns: 0,
+        nr: 1,
+        pn: 0,
+        step: (existingState.step || 1) + 1,
+        bootstrap: false,
+        bootRecv: null,
+        seenBootDH: updatedSeen,
+        skipped,
+      };
+
+      return {
+        plaintext,
+        nextState,
+        senderPubHex,
+        authenticated: true,
+        protocol: "X25519-DoubleRatchet-v3",
+        dhStep: nextState.step,
+        msgNum: header.n,
+        outOfOrder: false,
+        resynced: true,
       };
     }
   }
@@ -608,6 +662,7 @@ export function serializeRatchetState(state) {
           nr: state.bootRecv.nr,
         }
       : null,
+    seenBootDH: Array.isArray(state.seenBootDH) ? state.seenBootDH.slice(-MAX_SEEN_BOOT_DH) : [],
     skipped: skippedOut,
   };
 }
@@ -644,8 +699,52 @@ export function deserializeRatchetState(raw) {
           nr: Number(raw.bootRecv.nr) || 0,
         }
       : null,
+    seenBootDH: Array.isArray(raw.seenBootDH) ? raw.seenBootDH.slice(-MAX_SEEN_BOOT_DH) : [],
     skipped,
   };
+}
+
+function deriveStorageKey(privateKeyInput) {
+  const sk = toKey32(privateKeyInput, "identity private key");
+  return hkdf(sha256, sk, undefined, DR_STORE_INFO, 32);
+}
+
+/**
+ * Encrypts the serialized ratchet session map for at-rest storage in localStorage
+ * using HKDF-SHA256(identityPrivateKey) + AES-256-GCM.
+ */
+export function encryptRatchetMapAtRest(ratchetMapObj, privateKeyInput) {
+  const storageKey = deriveStorageKey(privateKeyInput);
+  const nonce = new Uint8Array(12);
+  fillRandomBytes(nonce);
+  const plainBytes = new TextEncoder().encode(JSON.stringify(ratchetMapObj || {}));
+  const ct = gcm(storageKey, nonce).encrypt(plainBytes);
+  return JSON.stringify({
+    enc: "v1-aes256gcm",
+    nonce: bufferToBase64(nonce),
+    ct: bufferToBase64(ct),
+  });
+}
+
+/**
+ * Decrypts the encrypted ratchet session map from localStorage.
+ * Returns {} if empty; migrates legacy plaintext JSON if encountered; throws on wrong key / tamper.
+ */
+export function decryptRatchetMapAtRest(storedStr, privateKeyInput) {
+  if (!storedStr) return {};
+  const parsed = JSON.parse(storedStr);
+  if (parsed && parsed.enc === "v1-aes256gcm" && parsed.nonce && parsed.ct) {
+    const storageKey = deriveStorageKey(privateKeyInput);
+    const nonce = base64ToBuffer(parsed.nonce);
+    const ct = base64ToBuffer(parsed.ct);
+    const plainBytes = gcm(storageKey, nonce).decrypt(ct);
+    return JSON.parse(new TextDecoder().decode(plainBytes));
+  }
+  // Legacy unencrypted map migration support
+  if (parsed && typeof parsed === "object" && !parsed.enc) {
+    return parsed;
+  }
+  throw new Error("Unrecognized encrypted ratchet storage format.");
 }
 
 /**
