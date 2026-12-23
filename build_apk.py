@@ -111,14 +111,9 @@ def step4_build_apk():
     if os.path.exists(OUTPUT_APK_SRC):
         import shutil
         shutil.copy2(OUTPUT_APK_SRC, TARGET_APK)
-        pub_apk = os.path.join(BASE_DIR, "frontend", "public", "SekureX.apk")
-        dist_apk = os.path.join(BASE_DIR, "frontend", "dist", "SekureX.apk")
-        shutil.copy2(OUTPUT_APK_SRC, pub_apk)
-        if os.path.exists(os.path.join(BASE_DIR, "frontend", "dist")):
-            shutil.copy2(OUTPUT_APK_SRC, dist_apk)
         size_mb = os.path.getsize(TARGET_APK) / (1024 * 1024)
         log(f"SUCCESS! SekureX Android APK created at: {TARGET_APK} ({size_mb:.2f} MB)")
-        log(f"Synced APK to public web directory: {pub_apk}")
+        log("Skipped copying APK into frontend/public or frontend/dist to prevent recursive bundling.")
     else:
         raise FileNotFoundError(f"Expected APK at {OUTPUT_APK_SRC} not found")
 
