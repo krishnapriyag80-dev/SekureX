@@ -15,13 +15,13 @@ describe("Sekurex KeyRegistry & Audit Log", function () {
     await keyRegistry.waitForDeployment();
   });
 
-  describe("1. Post-Quantum Public Key Management", function () {
-    it("should register a 1,184-byte ML-KEM-768 public key and emit KeyRegistered", async function () {
-      // Generate 1,184 bytes representing serialized ML-KEM-768 public key
-      const mlkem768KeyBytes = crypto.randomBytes(1184);
+  describe("1. Curve25519 Public Key Management", function () {
+    it("should register a 32-byte Curve25519 (X25519) public key and emit KeyRegistered", async function () {
+      // Generate 32 bytes representing serialized Curve25519 (X25519) public key
+      const x25519KeyBytes = crypto.randomBytes(32);
 
-      const tx = await keyRegistry.connect(alice).registerPublicKey(mlkem768KeyBytes);
-      const receipt = await tx.wait();
+      const tx = await keyRegistry.connect(alice).registerPublicKey(x25519KeyBytes);
+      await tx.wait();
 
       // Verify event emission
       await expect(tx)
@@ -31,8 +31,8 @@ describe("Sekurex KeyRegistry & Audit Log", function () {
       const storedKeyHex = await keyRegistry.getPublicKey(alice.address);
       const storedKeyBytes = ethers.getBytes(storedKeyHex);
 
-      expect(storedKeyBytes.length).to.equal(1184);
-      expect(storedKeyBytes).to.deep.equal(new Uint8Array(mlkem768KeyBytes));
+      expect(storedKeyBytes.length).to.equal(32);
+      expect(storedKeyBytes).to.deep.equal(new Uint8Array(x25519KeyBytes));
     });
 
     it("should revert if public key length is 0", async function () {

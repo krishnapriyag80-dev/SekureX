@@ -1,7 +1,7 @@
 {
   "short_name": "SekureX",
-  "name": "SekureX Post-Quantum Messenger",
-  "description": "NIST FIPS 203 ML-KEM-768 Sovereign Encrypted Messenger",
+  "name": "SekureX Blind Messenger",
+  "description": "Curve25519 (X25519) + AES-256-GCM Zero-Knowledge Blind Messenger",
   "id": "/",
   "start_url": "./",
   "scope": "./",

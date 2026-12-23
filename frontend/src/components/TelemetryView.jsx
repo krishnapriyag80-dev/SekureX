@@ -61,7 +61,7 @@ export default function TelemetryView({ relayStatus, blockchainStatus }) {
           <div>
             <h2 style={styles.title}>Network & Cryptographic Telemetry</h2>
             <p style={styles.subtitle}>
-              Live performance metrics, NIST standard compliance, and queue diagnostics
+              Live performance metrics, cryptographic compliance, and queue diagnostics
             </p>
           </div>
         </div>

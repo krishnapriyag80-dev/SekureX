@@ -44,7 +44,7 @@ export default function LoginPage({
 }) {
   const getRelayDisplay = () => {
     const url = getRelayBaseUrl();
-    if (!url) return "Cloudflare / Web";
+    if (!url) return "Cloud / Web";
     try {
       const u = new URL(url);
       return u.host;

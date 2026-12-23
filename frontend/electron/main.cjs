@@ -8,7 +8,7 @@ function createWindow() {
     height: 760,
     minWidth: 700,
     minHeight: 550,
-    title: "Sekurex | Post-Quantum Secure Messenger",
+    title: "Sekurex | Zero-Knowledge Blind Messenger",
     backgroundColor: "#07090e",
     autoHideMenuBar: true,
     webPreferences: {

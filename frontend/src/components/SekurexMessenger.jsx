@@ -955,18 +955,20 @@ export default function SekurexMessenger({
         ...payload
       };
       const enc = await clientEncryptMessage(recipientTarget, JSON.stringify(body));
-      await fetch(`${getBaseUrl()}/api/ingress/dispatch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          recipient_id: targetId,
-          kem_ciphertext: enc.kem_ciphertext,
-          nonce: enc.nonce,
-          payload_ciphertext: enc.payload_ciphertext,
-          sender_id: defaultSovereignId,
-          timestamp: new Date().toISOString()
-        })
-      });
+      const targetQueueId = enc.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
+      try {
+        await relayPool.depositEnvelope(targetQueueId, enc.cipher_blob, 120);
+      } catch {
+        await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            queue_id: targetQueueId,
+            cipher_blob: enc.cipher_blob,
+            ttl: 120
+          })
+        });
+      }
     } catch (err) {
       console.warn("sendCallEnvelope notice:", err);
     }
@@ -977,7 +979,7 @@ export default function SekurexMessenger({
     if (!activeSession) return;
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        alert("Camera and microphone require HTTPS on mobile. Please open the Cloudflare HTTPS link (from start_global_internet.bat) on your phone!");
+        alert("Camera and microphone require HTTPS or the native Android APK on mobile. Please open SekureX over HTTPS or install the Android APK.");
         return;
       }
 
@@ -1618,7 +1620,7 @@ export default function SekurexMessenger({
   const handleStartVoiceRecording = async () => {
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        alert("Microphone recording is not supported on this origin. If using local network, please use HTTPS (start_global_internet.bat) so browser grants mic permissions.");
+        alert("Microphone recording requires HTTPS or the native Android APK on mobile so the browser grants mic permissions.");
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -4158,7 +4160,7 @@ export default function SekurexMessenger({
                       <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
                         <div style={{ fontSize: "10.5px", color: "#3b82f6", fontWeight: "700" }}>SENDER (YOU)</div>
                         <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>Local Enclave</div>
-                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>NIST Curve25519 Encapsulation</div>
+                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Curve25519 (X25519) Key Exchange</div>
                       </div>
 
                       <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(37, 99, 235, 0.25)" }}>

@@ -1,4 +1,4 @@
-// Sekurex Post-Quantum Messenger Service Worker (PWA)
+// Sekurex Blind Messenger Service Worker (PWA)
 const CACHE_NAME = 'sekurex-v1';
 
 self.addEventListener('install', (event) => {
