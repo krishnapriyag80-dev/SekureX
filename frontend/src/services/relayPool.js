@@ -1,17 +1,25 @@
-﻿/**
- * relayPool.js - Sekurex Decentralized Relay Swarm Manager
- * Implements multi-node relay pool with automatic 800ms failover,
- * dual-posting redundancy, and resilient WebSocket queue subscriptions.
+/**
+ * relayPool.js - Sekurex Relay Pool Manager
+ * Supports a configurable list of independent blind relay nodes with automatic
+ * failover, optional dual-deposit redundancy, and resilient WebSocket streams.
  *
- * Core Principle: Even if an ISP or state blocks Node 1, your chat never stops
- * because Node 2 takes over seamlessly within 800ms.
+ * Note: By default only the primary cloud relay is configured; add additional
+ * node URLs via VITE_RELAY_POOL (comma-separated) or the Network Switcher UI
+ * to enable multi-node redundancy.
  */
 
-export const DEFAULT_RELAY_POOL = [
-  "https://sekurex.onrender.com",
-];
+const ENV_POOL =
+  typeof import.meta !== "undefined" && import.meta.env?.VITE_RELAY_POOL
+    ? import.meta.env.VITE_RELAY_POOL.split(",")
+        .map((u) => u.trim().replace(/\/+$/, ""))
+        .filter(Boolean)
+    : [];
+
+export const DEFAULT_RELAY_POOL =
+  ENV_POOL.length > 0 ? ENV_POOL : ["https://sekurex.onrender.com"];
 
 const POOL_STORAGE_KEY = "sekurex_relay_pool_nodes";
+// Generous timeout to tolerate free-tier Render cold starts (~30-50s spin-up).
 const FAILOVER_TIMEOUT_MS = 45000;
 
 export class RelayPoolManager {
@@ -128,8 +136,8 @@ export class RelayPoolManager {
   }
 
   /**
-   * Dispatches an encrypted envelope to the relay swarm.
-   * Reroutes automatically to the next node if the primary does not reply within 800ms.
+   * Dispatches an encrypted envelope to the relay pool.
+   * Reroutes automatically to the next node if the current node fails or times out.
    */
   async depositEnvelope(queueId, cipherBlob, ttl = 86400) {
     const candidateNodes = this.getPrioritizedNodes();
@@ -166,7 +174,7 @@ export class RelayPoolManager {
         lastError = new Error(`HTTP ${res.status} from ${node}`);
       } catch (err) {
         lastError = err;
-        console.warn(`[RelayPool] Node ${node} failed or exceeded 800ms timeout: ${err.message}. Failing over...`);
+        console.warn(`[RelayPool] Node ${node} failed or timed out (${FAILOVER_TIMEOUT_MS}ms): ${err.message}. Failing over...`);
       }
     }
 
@@ -211,7 +219,7 @@ export class RelayPoolManager {
   }
 
   /**
-   * Fetches envelopes from the blind queue using 800ms failover loop.
+   * Fetches envelopes from the blind queue with automatic failover across pool nodes.
    * Atomically burns envelopes on the responding node.
    */
   async fetchEnvelopes(queueId) {

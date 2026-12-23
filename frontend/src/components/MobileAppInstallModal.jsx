@@ -9,17 +9,25 @@ export default function MobileAppInstallModal({ isOpen, onClose, installPrompt }
   // Detect whether currently viewing from a mobile device or desktop
   const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
-  // Compute best phone URL
+  // Compute best phone URL without hardcoded stale LAN IPs or broken fallback links
   const getPhoneTargetUrl = () => {
-    if (typeof window === "undefined") return "http://192.168.10.80:5173";
-    const loc = window.location;
-    // If accessed through Cloudflare tunnel or a public hostname, use that
-    if (loc.hostname && loc.hostname !== "localhost" && loc.hostname !== "127.0.0.1") {
-      return `${loc.protocol}//${loc.host}`;
+    if (typeof import.meta !== "undefined" && import.meta.env?.VITE_APP_URL) {
+      return import.meta.env.VITE_APP_URL.replace(/\/+$/, "");
     }
-    // If on laptop/Electron localhost, provide local Wi-Fi IP
-    return "http://192.168.10.80:5173";
+    if (typeof window !== "undefined" && window.location) {
+      const loc = window.location;
+      if (loc.hostname && loc.hostname !== "localhost" && loc.hostname !== "127.0.0.1") {
+        return `${loc.protocol}//${loc.host}`;
+      }
+      return loc.origin;
+    }
+    return "http://localhost:5173";
   };
+
+  const apkDownloadUrl =
+    typeof import.meta !== "undefined" && import.meta.env?.VITE_APK_URL
+      ? import.meta.env.VITE_APK_URL
+      : "./SekureX.apk";
 
   const phoneUrl = getPhoneTargetUrl();
 
@@ -315,7 +323,7 @@ export default function MobileAppInstallModal({ isOpen, onClose, installPrompt }
                 borderRadius: "10px"
               }}
             >
-              8.7 MB APK
+              Android APK
             </span>
           </div>
 
@@ -326,7 +334,7 @@ export default function MobileAppInstallModal({ isOpen, onClose, installPrompt }
           </p>
 
           <a
-            href="./SekureX.apk"
+            href={apkDownloadUrl}
             download="SekureX.apk"
             style={{
               display: "flex",

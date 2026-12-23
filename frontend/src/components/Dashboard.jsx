@@ -48,7 +48,7 @@ export default function Dashboard({
       title: "Public Key Registry",
       badge: "Curve25519",
       badgeColor: "#8b5cf6",
-      description: "View 1,184-byte Curve25519 public keys, rotate keypairs, and verify identities on KeyRegistry.sol.",
+      description: "View 32-byte Curve25519 public keys, rotate keypairs, and verify identities on KeyRegistry.sol.",
       action: () => onNavigate("keys")
     },
     {

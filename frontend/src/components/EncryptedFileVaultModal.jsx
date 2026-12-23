@@ -39,11 +39,14 @@ export default function EncryptedFileVaultModal({ currentUser, onClose }) {
   const fileInputRef = useRef(null);
 
   const saveVault = (updated) => {
-    setVaultFiles(updated);
     try {
       localStorage.setItem(STORAGE_VAULT_KEY, JSON.stringify(updated));
+      setVaultFiles(updated);
+      return true;
     } catch (e) {
+      setFeedback(`Storage error: browser localStorage quota exceeded (~5 MB limit). Remove old vault files first.`);
       console.warn("Storage quota warning:", e);
+      return false;
     }
   };
 
@@ -78,9 +81,11 @@ export default function EncryptedFileVaultModal({ currentUser, onClose }) {
         };
 
         const updated = [newEntry, ...vaultFiles];
-        saveVault(updated);
-        setFeedback(`Encrypted ${encryptedPackage.totalChunks} chunks using ChaCha20-Poly1305. Merkle Root Hash: ${encryptedPackage.merkleRootHash.slice(0, 18)}...`);
-        setTimeout(() => setFeedback(""), 4000);
+        const saved = saveVault(updated);
+        if (saved) {
+          setFeedback(`Encrypted ${encryptedPackage.totalChunks} chunks using ChaCha20-Poly1305. Merkle Root Hash: ${encryptedPackage.merkleRootHash.slice(0, 18)}...`);
+          setTimeout(() => setFeedback(""), 4000);
+        }
       } catch (err) {
         setFeedback(`Encryption failed: ${err.message}`);
       } finally {
@@ -201,7 +206,7 @@ export default function EncryptedFileVaultModal({ currentUser, onClose }) {
             </span>
           </div>
           <p style={{ fontSize: "11px", color: "#94a3b8", lineHeight: "1.5", margin: "0 0 10px 0" }}>
-            Files are partitioned into <strong style={{ color: "#ffffff" }}>64 KB streaming AEAD chunks</strong> and encrypted with <strong style={{ color: "#ffffff" }}>ChaCha20-Poly1305</strong>. Cryptographic <strong style={{ color: "#ffffff" }}>Merkle-Tree roots</strong> are computed across chunk ciphertexts and anchored to the transparency ledger for legal non-repudiation.
+            Files are partitioned into <strong style={{ color: "#ffffff" }}>64 KB streaming AEAD chunks</strong> and encrypted with <strong style={{ color: "#ffffff" }}>ChaCha20-Poly1305</strong>. Cryptographic <strong style={{ color: "#ffffff" }}>Merkle-Tree roots</strong> are computed across chunk ciphertexts and anchored to the transparency ledger for integrity verification. <strong style={{ color: "#f59e0b" }}>Local demo note:</strong> chunk keys are stored alongside ciphertext in browser localStorage (~5 MB quota).
           </p>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <span style={{ background: "rgba(16, 185, 129, 0.12)", color: "#10b981", padding: "3px 8px", borderRadius: "6px", fontSize: "10px", fontWeight: "700" }}>

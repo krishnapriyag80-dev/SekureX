@@ -1,7 +1,7 @@
 /**
  * blockchainService.js - Web3 / EVM Blockchain Service for Sekurex
  * Connects the frontend to KeyRegistry.sol smart contract using ethers.js v6.
- * Enforces Zero Plaintext: Only 1,184-byte Curve25519 public keys and
+ * Enforces Zero Plaintext: Only 32-byte Curve25519 public keys and
  * 32-byte SHA-256 ciphertext audit hashes are sent to the blockchain.
  */
 
@@ -245,8 +245,8 @@ class BlockchainService {
   }
 
   /**
-   * Registers a user's 1,184-byte Curve25519 public key on KeyRegistry.sol
-   * @param {Uint8Array} publicKeyBytes 1,184-byte public key
+   * Registers a user's 32-byte Curve25519 public key on KeyRegistry.sol
+   * @param {Uint8Array} publicKeyBytes 32-byte public key
    */
   async registerPublicKey(publicKeyBytes) {
     if (!this.contract) {

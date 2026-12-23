@@ -2,7 +2,7 @@
 import { DEFAULT_RELAY_POOL, relayPool } from "./relayPool.js";
 
 export const DEFAULT_PUBLIC_RELAY = DEFAULT_RELAY_POOL[0];
-export const DEFAULT_HOTSPOT_RELAY = "http://192.168.10.61:8000";
+export const DEFAULT_HOTSPOT_RELAY = "http://localhost:8000";
 
 const MODE_KEY = "sekurex_network_mode";
 const CUSTOM_URL_KEY = "sekurex_custom_relay_url";
@@ -61,6 +61,9 @@ export function getRelayBaseUrl() {
 
   // 3. Local Hotspot / Wi-Fi Mesh Mode
   if (mode === "hotspot") {
+    if (custom) {
+      return custom.replace(/\/+$/, "");
+    }
     if (typeof window !== "undefined" && window.location) {
       if (
         window.location.hostname &&

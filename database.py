@@ -1,4 +1,4 @@
-﻿"""
+"""
 database.py - Sekurex Zero-Knowledge Blind Relay SQLite Storage
 Operates strictly as an agnostic, ephemeral mailbox.
 
@@ -22,7 +22,10 @@ import sqlite3
 import time
 from typing import Any, Dict, List, Optional
 
-DEFAULT_DB_PATH = os.path.join(os.path.dirname(__file__), "sekurex_relay.db")
+DEFAULT_DB_PATH = os.environ.get(
+    "SEKUREX_DB_PATH",
+    os.path.join(os.path.dirname(__file__), "sekurex_relay.db"),
+)
 
 
 class RelayDatabase:

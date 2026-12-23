@@ -1,4 +1,4 @@
-﻿"""
+"""
 relay_server.py - Sekurex Decentralized Zero-Knowledge Blind Relay Server
 Built with FastAPI + Uvicorn + SQLite + Real-time WebSockets.
 
@@ -106,11 +106,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Enable CORS
+# Enable CORS (allow_credentials=False because the blind relay uses zero cookies/auth sessions)
+_raw_origins = os.environ.get("CORS_ORIGINS", "*").strip()
+_cors_origins = ["*"] if _raw_origins == "*" else [o.strip() for o in _raw_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -409,9 +411,7 @@ def relay_mesh_status():
     }
 
 
-@app.get("/SekureX.apk", summary="Download SekureX Android APK")
-@app.get("/download/apk", summary="Download SekureX Android APK")
-def download_android_apk():
+def _find_apk_path() -> Optional[str]:
     candidates = [
         os.path.join(os.path.dirname(__file__), "SekureX.apk"),
         os.path.join(os.path.dirname(__file__), "frontend", "public", "SekureX.apk"),
@@ -419,11 +419,20 @@ def download_android_apk():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return FileResponse(
-                p,
-                media_type="application/vnd.android.package-archive",
-                filename="SekureX.apk",
-            )
+            return p
+    return None
+
+
+@app.get("/SekureX.apk", summary="Download SekureX Android APK")
+@app.get("/download/apk", summary="Download SekureX Android APK")
+def download_android_apk():
+    apk_path = _find_apk_path()
+    if apk_path:
+        return FileResponse(
+            apk_path,
+            media_type="application/vnd.android.package-archive",
+            filename="SekureX.apk",
+        )
     raise HTTPException(status_code=404, detail="SekureX.apk not found on server")
 
 
@@ -431,15 +440,28 @@ def download_android_apk():
 
 @app.get("/", response_class=HTMLResponse, summary="Relay Server Landing Page")
 def root_dashboard():
-    return """<!DOCTYPE html>
+    port = os.environ.get("PORT", "8000")
+    frontend_url = os.environ.get("FRONTEND_URL", "").strip()
+    is_render = bool(os.environ.get("RENDER"))
+    has_apk = _find_apk_path() is not None
+    if frontend_url:
+        cta_html = f'<a href="{frontend_url}" class="btn-primary">Open Sekurex Web Messenger &rarr;</a>'
+    elif has_apk:
+        cta_html = '<a href="/download/apk" class="btn-primary">Download Sekurex Android APK &rarr;</a>'
+    elif is_render:
+        cta_html = '<a href="/docs" class="btn-primary">Inspect Blind Relay API Docs &rarr;</a>'
+    else:
+        cta_html = '<a href="http://localhost:5173" class="btn-primary">Open Sekurex Web Messenger (Localhost:5173) &rarr;</a>'
+
+    return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sekurex Blind Relay Node</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
       background: #060b13;
       color: #e2e8f0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -448,8 +470,8 @@ def root_dashboard():
       justify-content: center;
       min-height: 100vh;
       padding: 20px;
-    }
-    .card {
+    }}
+    .card {{
       background: #0c1524;
       border: 1px solid rgba(0, 240, 255, 0.3);
       border-radius: 20px;
@@ -458,8 +480,8 @@ def root_dashboard():
       width: 100%;
       text-align: center;
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8), 0 0 30px rgba(0, 240, 255, 0.1);
-    }
-    .badge {
+    }}
+    .badge {{
       display: inline-block;
       background: rgba(16, 185, 129, 0.12);
       border: 1px solid rgba(16, 185, 129, 0.4);
@@ -469,20 +491,20 @@ def root_dashboard():
       font-size: 12px;
       font-weight: 700;
       margin-bottom: 20px;
-    }
-    h1 {
+    }}
+    h1 {{
       font-size: 24px;
       font-weight: 800;
       color: #ffffff;
       margin-bottom: 8px;
-    }
-    p {
+    }}
+    p {{
       color: #94a3b8;
       font-size: 14px;
       line-height: 1.6;
       margin-bottom: 28px;
-    }
-    .btn-primary {
+    }}
+    .btn-primary {{
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -497,35 +519,33 @@ def root_dashboard():
       transition: all 0.2s ease;
       box-shadow: 0 4px 20px rgba(0, 240, 255, 0.4);
       margin-bottom: 20px;
-    }
-    .btn-primary:hover {
+    }}
+    .btn-primary:hover {{
       background: #38bdf8;
       transform: translateY(-2px);
-    }
-    .links {
+    }}
+    .links {{
       display: flex;
       justify-content: center;
       gap: 16px;
       margin-top: 10px;
-    }
-    .links a {
+    }}
+    .links a {{
       color: #00f0ff;
       font-size: 13px;
       text-decoration: none;
-    }
-    .links a:hover {
+    }}
+    .links a:hover {{
       text-decoration: underline;
-    }
+    }}
   </style>
 </head>
 <body>
   <div class="card">
-    <div class="badge">● BLIND RELAY NODE ONLINE (PORT 8000)</div>
+    <div class="badge">● BLIND RELAY NODE ONLINE (PORT {port})</div>
     <h1>Sekurex Zero-Knowledge Blind Relay</h1>
-    <p>Decentralized blind mailbox running <strong>Curve25519 (X25519) + AES-256-GCM</strong> with atomic <strong>Burn-on-Fetch</strong>.</p>
-    <a href="http://localhost:5173" class="btn-primary">
-      🚀 Open Sekurex Web Messenger (Port 5173) &rarr;
-    </a>
+    <p>Ephemeral blind mailbox running <strong>Curve25519 (X25519) + AES-256-GCM</strong> with atomic <strong>Burn-on-Fetch</strong>.</p>
+    {cta_html}
     <div class="links">
       <a href="/docs" target="_blank">Swagger API Docs (/docs)</a>
       <span style="color:#475569">•</span>

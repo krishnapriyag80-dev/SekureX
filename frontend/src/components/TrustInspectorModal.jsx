@@ -327,7 +327,7 @@ export default function TrustInspectorModal({ message, onClose }) {
               </div>
               <h3 style={styles.stageHeading}>Stage 5: Client-Side Decryption & Verification</h3>
               <p style={styles.description}>
-                The recipient fetched the opaque Base64 bundle from the FastAPI relay server and decapsulated the shared secret using their 2,400-byte Curve25519 private key. The server never held the decryption key or the plaintext.
+                The recipient fetched the opaque Base64 bundle from the FastAPI relay server and derived the shared secret using their 32-byte Curve25519 private key. The server never held the decryption key or the plaintext.
               </p>
 
               <div style={{ ...styles.dataCard, borderColor: "rgba(16, 185, 129, 0.4)", background: "rgba(16, 185, 129, 0.05)" }}>

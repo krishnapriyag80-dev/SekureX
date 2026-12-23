@@ -1,14 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
-import Sidebar from "./components/Sidebar";
-import TopBar from "./components/TopBar";
-import Dashboard from "./components/Dashboard";
 import RegisterPage from "./components/RegisterPage";
 import LoginPage from "./components/LoginPage";
 import TrustInspectorModal from "./components/TrustInspectorModal";
-import AttackLab from "./components/AttackLab";
-import KeyRegistryView from "./components/KeyRegistryView";
-import AuditTrailView from "./components/AuditTrailView";
-import TelemetryView from "./components/TelemetryView";
 import SekurexMessenger from "./components/SekurexMessenger";
 
 import {
@@ -25,9 +18,6 @@ import MobileAppInstallModal from "./components/MobileAppInstallModal";
 const RELAY_BASE_URL = getRelayBaseUrl();
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("chat");
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  // Real-world lifecycle state: "register" (initial) -> "login" -> "authenticated"
   const [authState, setAuthState] = useState("register");
   const [registeredProfile, setRegisteredProfile] = useState(null);
   const [loginSuccessNotice, setLoginSuccessNotice] = useState("");
@@ -37,10 +27,8 @@ export default function App() {
   const [conversations, setConversations] = useState({});
   const [relayStatus, setRelayStatus] = useState({ online: false, queued: 0 });
   const [blockchainStatus, setBlockchainStatus] = useState({ connected: false, mode: "offline" });
-  const [isSending, setIsSending] = useState(false);
   const [isRegisteringKey, setIsRegisteringKey] = useState(false);
   const [inspectingMessage, setInspectingMessage] = useState(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showNetworkModal, setShowNetworkModal] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
@@ -110,7 +98,6 @@ export default function App() {
     setUsers(userMap);
     setCurrentUser(identity);
     setAuthState("authenticated");
-    setActiveTab("chat");
   };
 
   const handleLockEnclave = () => {
@@ -118,11 +105,6 @@ export default function App() {
     setCurrentUser(null);
     setAuthState("login");
   };
-
-  // Available contacts (everyone except currentUser)
-  const availableContacts = currentUser
-    ? Object.values(users).filter((u) => u.id !== currentUser.id)
-    : [];
 
   // Initialize and subscribe to Blockchain Service (KeyRegistry.sol)
   useEffect(() => {
@@ -137,7 +119,10 @@ export default function App() {
       const res = await fetch(`${RELAY_BASE_URL}/health`);
       if (res.ok) {
         const data = await res.json();
-        setRelayStatus({ online: true, queued: data.queued_messages });
+        setRelayStatus({
+          online: true,
+          queued: data.queued_envelopes ?? data.queued_messages ?? 0
+        });
       } else {
         setRelayStatus({ online: false, queued: 0 });
       }
@@ -207,17 +192,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, [checkRelayHealth, fetchIncomingMessages]);
 
-  // User Switcher Handler
-  const handleSwitchUser = (userId) => {
-    const newUser = Object.values(users).find((u) => u.id === userId);
-    if (!newUser) return;
-    setCurrentUser(newUser);
-
-    // Default contact to next available peer
-    const remaining = Object.values(users).filter((u) => u.id !== newUser.id);
-    setActiveContact(remaining[0] || null);
-  };
-
   // Register Current User's Curve25519 Public Key on KeyRegistry.sol Smart Contract
   const handleRegisterKeyOnChain = async () => {
     setIsRegisteringKey(true);
@@ -234,7 +208,7 @@ export default function App() {
           ...prev,
           [updatedUser.id]: updatedUser
         }));
-        alert(`Success! Curve25519 public key (1,184 bytes) registered on KeyRegistry.sol in Block #${result.blockNumber} (Tx: ${result.txHash.slice(0, 10)}...)`);
+        alert(`Success! Curve25519 public key (32 bytes) registered on KeyRegistry.sol in Block #${result.blockNumber} (Tx: ${result.txHash.slice(0, 10)}...)`);
       }
     } catch (err) {
       console.error("Public key registration error:", err);
@@ -253,7 +227,7 @@ export default function App() {
       [newPersona.id]: newPersona
     }));
     setCurrentUser(newPersona);
-    alert(`New End-to-End Identity created with genuine Curve25519 (X25519) keypair!\nPublic Key: 1,184 Bytes\nPrivate Key: 2,400 Bytes\nWallet: ${newPersona.wallet}`);
+    alert(`New End-to-End Identity created with Curve25519 (X25519) keypair!\nPublic Key: 32 Bytes (64 hex chars)\nPrivate Key: 32 Bytes (64 hex chars)\nWallet: ${newPersona.wallet}`);
   };
 
   // Active Conversation Key
@@ -300,114 +274,7 @@ export default function App() {
     } else if (tabId === "register") {
       setLoginSuccessNotice("");
       setAuthState("register");
-    } else {
-      setActiveTab(tabId);
     }
-  };
-
-  // Send Message Handler
-  const handleSendMessage = async (text, auditLogEnabled) => {
-    setIsSending(true);
-    try {
-      // 1. Genuine Client-side Curve25519 (X25519) + AES-256-GCM Encryption (Curve25519 (X25519) + AES-256-GCM)
-      const encryptedPackage = await clientEncryptMessage(activeContact, text);
-
-      // 2. Prepare envelope for Relay Server
-      const envelopeForRelay = {
-        recipient_id: encryptedPackage.recipient_id,
-        kem_ciphertext: encryptedPackage.kem_ciphertext,
-        nonce: encryptedPackage.nonce,
-        payload_ciphertext: encryptedPackage.payload_ciphertext,
-        timestamp: encryptedPackage.timestamp
-      };
-
-      // 3. Post to FastAPI Relay Server (Zero Plaintext Ingestion)
-      let relayAssignedId = Date.now();
-      try {
-        const res = await fetch(`${RELAY_BASE_URL}/api/messages`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(envelopeForRelay)
-        });
-        if (res.ok) {
-          const data = await res.json();
-          relayAssignedId = data.message_id;
-        }
-      } catch (err) {
-        console.warn("FastAPI Relay offline; message kept in client queue:", err.message);
-      }
-
-      // 4. Live On-Chain Audit Log to KeyRegistry.sol (if enabled)
-      let onChainAudit = null;
-      if (auditLogEnabled) {
-        try {
-          onChainAudit = await blockchainService.logMessageHash(
-            encryptedPackage.meta.sha256Hash,
-            activeContact.wallet
-          );
-        } catch (chainErr) {
-          console.warn("On-chain audit logging deferred:", chainErr);
-          onChainAudit = { logged: false, reason: chainErr.message };
-        }
-      }
-
-      // 5. Save to local state
-      const newMessage = {
-        id: relayAssignedId,
-        senderId: currentUser.id,
-        recipientId: activeContact.id,
-        plaintext: text,
-        kem_ciphertext: encryptedPackage.kem_ciphertext,
-        nonce: encryptedPackage.nonce,
-        payload_ciphertext: encryptedPackage.payload_ciphertext,
-        timestamp: encryptedPackage.timestamp,
-        sender: currentUser,
-        recipient: activeContact,
-        auditLogged: auditLogEnabled,
-        meta: {
-          ...encryptedPackage.meta,
-          onChainAudit,
-          onChainVerified: onChainAudit?.logged || false
-        }
-      };
-
-      setConversations((prev) => ({
-        ...prev,
-        [activeConvKey]: [...(prev[activeConvKey] || []), newMessage]
-      }));
-
-      checkRelayHealth();
-    } catch (err) {
-      console.error("Encryption or relay failure:", err);
-      alert("Encryption error: " + err.message);
-    } finally {
-      setIsSending(false);
-    }
-  };
-
-  const tabTitles = {
-    dashboard: "Platform Overview",
-    chat: "Secure Messenger",
-    inspector: "Trust Inspector",
-    lab: "Attack Simulation Lab",
-    keys: "Public Key Registry",
-    audit: "On-Chain Audit Ledger",
-    telemetry: "Crypto Telemetry"
-  };
-
-  // Helper to unify conversations from App state and localStorage
-  const getUnifiedAuditConversations = () => {
-    let result = { ...conversations };
-    if (currentUser?.sovereignId) {
-      try {
-        const stored = localStorage.getItem(`sekurex_messages_${currentUser.sovereignId}`);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          result = { ...result, ...parsed };
-        }
-      } catch {}
-    }
-    return result;
   };
 
   // 1. Initial Screen: Registration Page (user registers with name and master password)
@@ -513,27 +380,3 @@ export default function App() {
     />
   );
 }
-
-const styles = {
-  chatViewContainer: {
-    padding: "24px 32px 40px 32px",
-    display: "flex",
-    justifyContent: "center",
-    alignItems: "center",
-    flex: 1,
-    minHeight: "calc(100vh - 80px)"
-  },
-  chatCard: {
-    width: "100%",
-    maxWidth: "840px",
-    height: "calc(100vh - 120px)",
-    maxHeight: "850px",
-    background: "#0c1322",
-    border: "1px solid rgba(255, 255, 255, 0.07)",
-    borderRadius: "16px",
-    display: "flex",
-    flexDirection: "column",
-    overflow: "hidden",
-    boxShadow: "0 20px 50px rgba(0, 0, 0, 0.6)"
-  }
-};

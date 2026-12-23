@@ -8,7 +8,7 @@ pragma solidity ^0.8.20;
  * Only public keys and 32-byte SHA-256 message hashes are stored.
  */
 contract KeyRegistry {
-    // Mapping from user wallet address to their post-quantum public key (e.g. ML-KEM-768)
+    // Mapping from user wallet address to their public key (e.g. 32-byte Curve25519 / X25519)
     mapping(address => bytes) private publicKeys;
 
     // Mapping from 32-byte message hash to the timestamp it was logged on-chain
@@ -24,8 +24,8 @@ contract KeyRegistry {
     );
 
     /**
-     * @notice Registers or updates the post-quantum public key for the caller.
-     * @param _pubKey The serialized public key bytes (e.g., 1,184 bytes for ML-KEM-768).
+     * @notice Registers or updates the public key for the caller.
+     * @param _pubKey The serialized public key bytes (e.g., 32 bytes for Curve25519 / X25519).
      */
     function registerPublicKey(bytes calldata _pubKey) external {
         require(_pubKey.length > 0, "Public key cannot be empty");

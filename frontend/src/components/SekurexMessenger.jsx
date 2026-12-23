@@ -20,6 +20,7 @@ import {
   Paperclip,
   Check,
   CheckCheck,
+  CheckCircle2,
   Key,
   RefreshCw,
   X,
@@ -62,7 +63,8 @@ import {
   bufferToBase64,
   base64ToBuffer,
   hexToBuffer,
-  deriveQueueId
+  deriveQueueId,
+  deriveSafetyNumber
 } from "../crypto/cryptoEngine";
 import { relayPool } from "../services/relayPool";
 import TrustInspectorModal from "./TrustInspectorModal";
@@ -302,21 +304,7 @@ export default function SekurexMessenger({
     tryRepair();
   }, [defaultSovereignId]);
 
-  // Ensure current user's Curve25519 public key is registered with the Dual-Relay server
-  useEffect(() => {
-    if (currentUser?.publicKeyBytes) {
-      fetch(`${getBaseUrl()}/api/keys/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sovereign_id: defaultSovereignId,
-          public_key: bufferToBase64(currentUser.publicKeyBytes),
-          alias: currentUser.alias || (currentUser.name ? currentUser.name.toLowerCase().replace(/\s+/g, "_") : "user"),
-          name: currentUser.name || "Sovereign User"
-        })
-      }).catch(() => {});
-    }
-  }, [currentUser, defaultSovereignId]);
+  // Zero-Identity Blind Relay: public keys are shared strictly out-of-band (QR scan or 64-hex paste), never uploaded to the relay.
 
   // Ephemeral Timer Settings: "off" | "burn_after_reading" | "5s" | "30s" | "5m" | "1h"
   const [activeTimerMode, setActiveTimerMode] = useState("off");
@@ -416,18 +404,11 @@ export default function SekurexMessenger({
   const qrImageInputRef = useRef(null);
   const chatScrollRef = useRef(null);
 
-  // Auto-fetch registered network peers on the local relay
+  // Zero-Identity Blind Relay: the server does not maintain a directory of users/keys.
+  // Contacts are added strictly out-of-band via QR scan or pasting a peer's 64-hex public key.
   const fetchNetworkPeers = () => {
-    setIsLoadingPeers(true);
-    fetch(`${getBaseUrl()}/api/keys`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((data) => {
-        if (Array.isArray(data)) {
-          setNetworkPeers(data.filter((p) => p.sovereign_id !== defaultSovereignId));
-        }
-      })
-      .catch(() => {})
-      .finally(() => setIsLoadingPeers(false));
+    setIsLoadingPeers(false);
+    setNetworkPeers([]);
   };
 
   useEffect(() => {
@@ -580,7 +561,10 @@ export default function SekurexMessenger({
                     : recoveredText,
                   lastTime: timeStr,
                   unreadCount: 1,
-                  safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
+                  safetyNumbers: deriveSafetyNumber(
+                    currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+                    incomingSenderPublicKeyHex || senderId
+                  ),
                   ratchetState: {
                     step: 1,
                     rootKey: "0x" + Math.random().toString(16).slice(2, 10),
@@ -748,7 +732,10 @@ export default function SekurexMessenger({
                     : recoveredText,
                   lastTime: timeStr,
                   unreadCount: 1,
-                  safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
+                  safetyNumbers: deriveSafetyNumber(
+                    currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+                    incomingSenderPublicKeyHex || senderId
+                  ),
                   ratchetState: {
                     step: 1,
                     rootKey: "0x" + Math.random().toString(16).slice(2, 10),
@@ -897,8 +884,11 @@ export default function SekurexMessenger({
       lastMessage: "End-to-end ratchet established",
       lastTime: "Just now",
       unreadCount: 0,
-      publicKeyHex: peer.public_key ? bufferToHex(base64ToBuffer(peer.public_key).subarray(0, 16)) : "04" + peer.sovereign_id.slice(3),
-      safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
+      publicKeyHex: peer.public_key ? bufferToHex(base64ToBuffer(peer.public_key)) : "",
+      safetyNumbers: deriveSafetyNumber(
+        currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+        peer.public_key || peer.sovereign_id
+      ),
       ratchetState: {
         step: 1,
         rootKey: "0x" + Math.random().toString(16).slice(2, 10),
@@ -912,41 +902,14 @@ export default function SekurexMessenger({
     setShowNewChatModal(false);
   };
 
-  // Synchronize peer's active end-to-end keys from relay
+  // Zero-Identity Blind Relay: keys are exchanged strictly out-of-band (no server key directory).
   const handleSyncPeerKey = async (session) => {
-    if (!session) return;
-    const peerTarget = session.sovereignId || session.id;
-    try {
-      let res = await fetch(`${getBaseUrl()}/api/keys/${peerTarget}`);
-      if (!res.ok && (session.alias || session.name)) {
-        res = await fetch(`${getBaseUrl()}/api/keys/${encodeURIComponent(session.alias || session.name)}`);
-      }
-      if (res.ok) {
-        const kData = await res.json();
-        if (kData.public_key) {
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === session.id
-                ? {
-                    ...s,
-                    publicKeyBase64: kData.public_key,
-                    isVerified: true,
-                    ratchetState: {
-                      ...s.ratchetState,
-                      step: 1
-                    }
-                  }
-                : s
-            )
-          );
-          alert(`✓ Keys synchronized for ${session.name || session.alias}! The end-to-end ratchet is active and ready.`);
-          return true;
-        }
-      }
-      alert(`Could not find updated keys for ${session.name || "contact"} on relay.`);
-    } catch (e) {
-      alert("Relay server unreachable. Please check network connection.");
+    if (!session) return false;
+    if (session.publicKeyBase64 || (session.publicKeyHex && session.publicKeyHex.length === 64)) {
+      alert(`✓ Peer key for ${session.name || session.alias || "contact"} is already stored locally (out-of-band). No relay directory is used.`);
+      return true;
     }
+    alert("The blind relay stores zero user keys. Ask your contact to share their 64-character Session ID or QR code to pair.");
     return false;
   };
 
@@ -971,17 +934,11 @@ export default function SekurexMessenger({
     try {
       let peerPk = targetPeer.publicKeyBase64;
       const targetId = targetPeer.sovereignId || targetPeer.id;
-      if (!peerPk && targetId) {
-        try {
-          const res = await fetch(`${getBaseUrl()}/api/keys/${targetId}`);
-          if (res.ok) {
-            const d = await res.json();
-            peerPk = d.public_key;
-          }
-        } catch {}
+      if (!peerPk && targetPeer.publicKeyHex && targetPeer.publicKeyHex.length === 64) {
+        peerPk = bufferToBase64(hexToBuffer(targetPeer.publicKeyHex));
       }
       if (!peerPk) {
-        console.warn("sendCallEnvelope: No public key found for peer", targetId);
+        console.warn("sendCallEnvelope: No out-of-band public key found for peer", targetId);
         return;
       }
       const recipientTarget = {
@@ -1843,20 +1800,6 @@ export default function SekurexMessenger({
     }
 
     if (!peerPkBase64) {
-      try {
-        const res = await fetch(`${getBaseUrl()}/api/keys/${encodeURIComponent(cleanKey)}`);
-        if (res.ok) {
-          const kData = await res.json();
-          if (kData.public_key) {
-            peerPkBase64 = kData.public_key;
-            peerHex = bufferToHex(base64ToBuffer(peerPkBase64));
-            if (!peerName && kData.name) peerName = kData.name;
-          }
-        }
-      } catch {}
-    }
-
-    if (!peerPkBase64) {
       return {
         ok: false,
         error: "Invalid Session ID. Ask your friend to tap Copy on their 64-character Session ID (or show their QR code) and scan/paste that exact key."
@@ -1878,7 +1821,10 @@ export default function SekurexMessenger({
       lastMessage: "End-to-end encrypted session ready",
       lastTime: "Just now",
       unreadCount: 0,
-      safetyNumbers: "55192 10294 82910 29384 10293 84729 10294 82910 39482 10294 82910 29384",
+      safetyNumbers: deriveSafetyNumber(
+        currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+        sovereignKey
+      ),
       ratchetState: {
         step: 1,
         rootKey: "0x" + sovereignKey.slice(0, 8),
@@ -2063,6 +2009,7 @@ export default function SekurexMessenger({
       }
     } else {
       if (!newGroupName.trim()) return;
+      const groupId = `grp_${Math.random().toString(16).slice(2, 10)}`;
       const newGroup = {
         id: `group_${Date.now()}`,
         name: newGroupName.trim(),
@@ -2070,14 +2017,17 @@ export default function SekurexMessenger({
         membersCount: selectedGroupMembers.length + 1,
         avatarLetter: "#",
         avatarBg: "#1c2e42",
-        sovereignId: `grp_${Math.random().toString(16).slice(2, 10)}`,
+        sovereignId: groupId,
         isVerified: true,
         isPinned: false,
         lastMessage: `Group "${newGroupName.trim()}" created with pairwise ratchets`,
         lastTime: "Just now",
         unreadCount: 0,
         publicKeyHex: "04grp" + Math.random().toString(16).slice(2, 30),
-        safetyNumbers: "88102 99182 38472 91029 38472 91029 38472 91029 38472 91029 38472 91029",
+        safetyNumbers: deriveSafetyNumber(
+          currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+          groupId
+        ),
         ratchetState: {
           step: 1,
           rootKey: "0xgrp" + Math.random().toString(16).slice(2, 10),
@@ -5259,7 +5209,15 @@ export default function SekurexMessenger({
                 textAlign: "center"
               }}
             >
-              {activeSession.safetyNumbers.split(" ").map((group, idx) => (
+              {deriveSafetyNumber(
+                currentUser?.publicKeyBytes ||
+                  (currentUser?.publicKeyHex?.length === 64 ? currentUser.publicKeyHex : null) ||
+                  currentUser?.publicKeyBase64 ||
+                  currentUser?.sovereignId,
+                activeSession.publicKeyBase64 ||
+                  (activeSession.publicKeyHex?.length === 64 ? activeSession.publicKeyHex : null) ||
+                  activeSession.sovereignId
+              ).split(" ").map((group, idx) => (
                 <div key={idx} style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "13px", fontWeight: "700", color: "#3b82f6" }}>
                   {group}
                 </div>

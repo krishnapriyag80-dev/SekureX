@@ -40,7 +40,7 @@ export default function KeyRegistryView({
     name: "Sovereign Node",
     role: "Cryptographer",
     wallet: "0x0000000000000000000000000000000000000001",
-    publicKeyBytes: new Uint8Array(1184),
+    publicKeyBytes: new Uint8Array(32),
     registeredOnChain: false,
     avatar: "🛡️"
   };
@@ -255,7 +255,7 @@ export default function KeyRegistryView({
               <span style={{ color: "#94a3b8", fontSize: "12px" }}>({queryResult.size} Bytes • Curve25519 (X25519))</span>
             </div>
             <div style={styles.queryHexPreview}>
-              <code>{queryResult.hex.slice(0, 96)}... (1,184 Bytes confirmed)</code>
+              <code>{queryResult.hex.slice(0, 64)} ({queryResult.size} Bytes confirmed)</code>
             </div>
           </div>
         )}
@@ -329,11 +329,11 @@ export default function KeyRegistryView({
               </div>
               <div style={styles.specItem}>
                 <span style={styles.specLabel}>Public Key Size</span>
-                <span style={styles.specVal}>1,184 Bytes (Exact Spec)</span>
+                <span style={styles.specVal}>32 Bytes (64 Hex Chars)</span>
               </div>
               <div style={styles.specItem}>
                 <span style={styles.specLabel}>Private Key Size</span>
-                <span style={styles.specVal}>2,400 Bytes</span>
+                <span style={styles.specVal}>32 Bytes (64 Hex Chars)</span>
               </div>
               <div style={styles.specItem}>
                 <span style={styles.specLabel}>On-Chain Mapping</span>
@@ -359,7 +359,7 @@ export default function KeyRegistryView({
                   ) : (
                     <>
                       <Copy size={12} />
-                      <span>Copy Full 1,184 Bytes</span>
+                      <span>Copy Full 32-Byte Key</span>
                     </>
                   )}
                 </button>

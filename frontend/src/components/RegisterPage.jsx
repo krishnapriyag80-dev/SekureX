@@ -81,24 +81,24 @@ export default function RegisterPage({
       return;
     }
 
-    setAliasCheck({ state: "checking", message: "Checking global uniqueness..." });
-    const timer = setTimeout(async () => {
+    // Zero-Identity Blind Relay: check alias uniqueness locally (server has no user registry).
+    setAliasCheck({ state: "checking", message: "Checking local profile handle..." });
+    const timer = setTimeout(() => {
       try {
-        const res = await fetch(`${getRelayBaseUrl()}/api/keys/check-alias/${clean}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.available) {
-            setAliasCheck({ state: "available", message: `✓ @${clean} is unique and available!` });
-          } else {
-            setAliasCheck({ state: "taken", message: `✗ @${clean} is already claimed by another enclave.` });
-          }
+        const stored = localStorage.getItem(STORAGE_KEY);
+        const existing = stored ? JSON.parse(stored) : [];
+        const isTaken =
+          Array.isArray(existing) &&
+          existing.some((p) => (p.alias || "").toLowerCase() === clean);
+        if (isTaken) {
+          setAliasCheck({ state: "taken", message: `✗ @${clean} already exists on this device.` });
         } else {
-          setAliasCheck({ state: "idle", message: "" });
+          setAliasCheck({ state: "available", message: `✓ @${clean} is available on this device.` });
         }
       } catch {
-        setAliasCheck({ state: "idle", message: "" });
+        setAliasCheck({ state: "available", message: `✓ @${clean} is ready.` });
       }
-    }, 350);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [alias]);
@@ -194,7 +194,7 @@ export default function RegisterPage({
         "SX"
       );
 
-      // 2. Encrypt the 2,400-byte private key into the local enclave vault via PBKDF2 (100k rounds)
+      // 2. Encrypt the 32-byte Curve25519 private key into the local enclave vault via PBKDF2 (100k rounds)
       const salt = new Uint8Array(16);
       fillRandomBytes(salt);
       const iv = new Uint8Array(12);

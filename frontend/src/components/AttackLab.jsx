@@ -114,27 +114,13 @@ export default function AttackLab({ currentUser }) {
         }
       } else if (selectedAttack === "mitm") {
         addLog(">>> EXECUTING ATTACK: Adversary swaps recipient's public key with Rogue Key...");
-        // Generate rogue fake key
-        const rogueUser = {
-          id: "rogue_adversary",
-          name: "Rogue MITM Node",
-          publicKeyBytes: new Uint8Array(1184).fill(0xee),
-          privateKeyBytes: new Uint8Array(2400).fill(0xee)
-        };
+        // Generate genuine 32-byte Curve25519 rogue keypair
+        const rogueUser = generateUserIdentity("Rogue MITM Node", "Adversary");
 
-        addLog("Sender tricked into encrypting using Rogue Public Key (1,184 bytes)...");
-        let rogueEnvelope;
-        try {
-          rogueEnvelope = await clientEncryptMessage(rogueUser, originalPlaintext);
-        } catch {
-          // If key invalid
-          rogueEnvelope = {
-            ...originalEnvelope,
-            kem_ciphertext: bufferToBase64(new Uint8Array(1088).fill(0xaa))
-          };
-        }
+        addLog("Sender tricked into encrypting using Rogue Public Key (32 bytes / 64 hex chars)...");
+        const rogueEnvelope = await clientEncryptMessage(rogueUser, originalPlaintext);
 
-        addLog("Recipient client attempts to decapsulate shared secret with legitimate private key...");
+        addLog("Recipient client attempts to derive shared secret with legitimate 32-byte private key...");
         const decryptResult = await clientDecryptMessage(targetPeer, rogueEnvelope);
         addLog(`Decryption result: ${decryptResult}`);
 

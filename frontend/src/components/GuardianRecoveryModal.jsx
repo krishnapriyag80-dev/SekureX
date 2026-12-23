@@ -27,13 +27,24 @@ export default function GuardianRecoveryModal({ currentUser, onClose, onIdentity
   const [reconstructResult, setReconstructResult] = useState(null);
   const [reconstructError, setReconstructError] = useState("");
 
+  const [splitError, setSplitError] = useState("");
+
   const handleGenerateShares = () => {
+    setSplitError("");
     try {
-      // Split the sovereign master private identity key or alias seed
-      const masterSeed = currentUser?.sovereignId || currentUser?.id || "sovereign_identity_root_key_2026";
-      const shares = splitSecretShamir(masterSeed, thresholdM, totalSharesN);
+      // Split the user's actual 32-byte private key (never fall back to public ID or dummy seed)
+      const privateKeySecret =
+        currentUser?.privateKeyHex ||
+        currentUser?.privateKeyBase64 ||
+        "";
+      if (!privateKeySecret) {
+        setSplitError("Private key is not unlocked in memory. Please unlock your enclave first.");
+        return;
+      }
+      const shares = splitSecretShamir(privateKeySecret, thresholdM, totalSharesN);
       setGeneratedShares(shares);
     } catch (err) {
+      setSplitError(err.message || "Failed to generate Shamir shares.");
       console.error("Shamir split error:", err);
     }
   };
@@ -231,6 +242,12 @@ export default function GuardianRecoveryModal({ currentUser, onClose, onIdentity
             >
               &lt; GENERATE {thresholdM} OF {totalSharesN} GUARDIAN SHARES &gt;
             </button>
+
+            {splitError && (
+              <div style={{ marginBottom: "16px", background: "rgba(244, 63, 94, 0.1)", border: "1px solid #f43f5e", borderRadius: "8px", padding: "10px", color: "#f43f5e", fontSize: "12px" }}>
+                {splitError}
+              </div>
+            )}
 
             {/* Generated Armored Shares */}
             {generatedShares.length > 0 && (

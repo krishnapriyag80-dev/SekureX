@@ -240,19 +240,7 @@ export default function LoginPage({
             contractBlock: null
           };
 
-          // Register key on relay to ensure online availability
-          try {
-            fetch(`${getRelayBaseUrl()}/api/keys/register`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                sovereign_id: sovereignId,
-                public_key: bufferToBase64(publicKeyBytes),
-                alias: prof.alias || cleanAlias,
-                name: prof.name || cleanAlias
-              })
-            }).catch(() => {});
-          } catch {}
+          // Zero-Identity Blind Relay: public keys are exchanged out-of-band (QR/64-hex), never registered on server.
 
           setSuccessMsg("Enclave unlocked! Welcome to your Sovereign Messenger.");
           setTimeout(() => {
