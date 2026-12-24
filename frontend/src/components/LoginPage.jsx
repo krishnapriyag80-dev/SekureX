@@ -257,6 +257,20 @@ export default function LoginPage({
           </div>
         )}
 
+        {savedProfiles.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "8px 0 4px 0" }}>
+            <div style={{ ...styles.errorBox, marginBottom: "16px", textAlign: "left", background: "rgba(245, 158, 11, 0.08)", borderColor: "rgba(245, 158, 11, 0.3)", color: "#fcd34d" }}>
+              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+              <span>
+                No account is saved on this device. Uninstalling clears local data because SekureX stores no passwords on any server. Create a new account or restore with your Recovery Key.
+              </span>
+            </div>
+            <button type="button" onClick={onGoToRegister} style={styles.primaryBtn}>
+              <span>Create or Restore Account</span>
+              <ArrowRight size={16} />
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handleLogin} style={styles.form}>
           <div style={styles.field}>
             <label style={styles.label}>Password</label>
@@ -300,6 +314,7 @@ export default function LoginPage({
             {!isLoading && <ArrowRight size={16} />}
           </button>
         </form>
+        )}
 
         <div style={styles.footerRow}>
           <span style={{ color: "#8b949e" }}>New here?</span>{" "}

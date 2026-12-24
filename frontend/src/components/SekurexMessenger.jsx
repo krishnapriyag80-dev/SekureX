@@ -5931,6 +5931,25 @@ export default function SekurexMessenger({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  const skHex = currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : "");
+                  if (!skHex) {
+                    alert("Recovery key is not available right now. Unlock your account first.");
+                    return;
+                  }
+                  if (window.confirm("Copy your secret 64-character Recovery Key?\n\nSave it somewhere safe (password manager or paper). Never share it with anyone — anyone with this key can access your account.")) {
+                    navigator.clipboard?.writeText(skHex).then(
+                      () => alert("Recovery Key copied! Store it safely so you can restore your account after reinstalling."),
+                      () => alert("Copy failed. Your Recovery Key:\n\n" + skHex)
+                    );
+                  }
+                }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <Copy size={15} color="#f59e0b" /> Copy recovery key (64-hex)
+              </button>
+              <button
+                type="button"
                 onClick={() => { setShowRightInfoDrawer(false); setShowRecoveryModal(true); }}
                 style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
               >

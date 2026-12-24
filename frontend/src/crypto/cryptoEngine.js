@@ -232,6 +232,57 @@ export function generateUserIdentity(name, role = "User", avatar = "🛡️", wa
 }
 
 /**
+ * Restores an existing Curve25519 (X25519) identity deterministically from a saved
+ * 32-byte private key (64-hex string, 44-char base64, or Uint8Array).
+ * Produces the exact same publicKeyHex, sovereignId, wallet, and blind queueId.
+ */
+export function restoreUserIdentity(privateKeyInput, name, role = "Member", avatar = "") {
+  let skBytes;
+  if (privateKeyInput instanceof Uint8Array) {
+    skBytes = new Uint8Array(privateKeyInput);
+  } else if (typeof privateKeyInput === "string") {
+    const clean = privateKeyInput.replace(/^0x/, "").trim();
+    if (clean.length === 64 && /^[0-9a-fA-F]+$/.test(clean)) {
+      skBytes = hexToBuffer(clean);
+    } else if (/^[A-Za-z0-9+/=]+$/.test(clean) && clean.length >= 43) {
+      skBytes = base64ToBuffer(clean);
+    } else {
+      throw new Error("Invalid recovery key. Expected a 64-character hex private key.");
+    }
+  } else {
+    throw new Error("Recovery key is missing or invalid.");
+  }
+
+  if (!skBytes || skBytes.length !== 32) {
+    throw new Error(`Invalid recovery key length: expected 32 bytes, got ${skBytes ? skBytes.length : 0}.`);
+  }
+
+  const pkBytes = x25519.getPublicKey(skBytes);
+  const pubHex = bufferToHex(pkBytes);
+  const privHex = bufferToHex(skBytes);
+  const sovereignId = `sek${pubHex.substring(0, 10)}`;
+  const cleanName = (name || "Member").trim() || "Member";
+
+  return {
+    id: sovereignId,
+    sovereignId,
+    name: cleanName,
+    role,
+    wallet: "0x" + pubHex.substring(0, 40),
+    publicKeyBytes: pkBytes,
+    privateKeyBytes: skBytes,
+    publicKeyHex: pubHex,
+    privateKeyHex: privHex,
+    publicKeyBase64: bufferToBase64(pkBytes),
+    privateKeyBase64: bufferToBase64(skBytes),
+    queueId: deriveQueueId(pkBytes),
+    registeredOnChain: false,
+    contractBlock: null,
+    avatar: avatar || cleanName[0].toUpperCase(),
+  };
+}
+
+/**
  * Encrypts a message client-side using Curve25519 (X25519) + AES-256-GCM.
  * Compatible with FastAPI relay server and Python crypto_engine.py.
  */

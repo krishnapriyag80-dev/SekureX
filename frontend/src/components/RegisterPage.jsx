@@ -17,6 +17,8 @@ import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 import { gcm } from "@noble/ciphers/aes.js";
 import {
   generateUserIdentity,
+  restoreUserIdentity,
+  recoverSecretShamir,
   bufferToBase64,
   fillRandomBytes,
   getSubtleCrypto
@@ -37,6 +39,8 @@ export default function RegisterPage({
   const [name, setName] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [confirmPassphrase, setConfirmPassphrase] = useState("");
+  const [mode, setMode] = useState("create"); // "create" | "restore"
+  const [recoveryInput, setRecoveryInput] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -104,8 +108,28 @@ export default function RegisterPage({
           .replace(/_+/g, "_")
           .replace(/^_|_$/g, "") || `user_${Date.now().toString().slice(-4)}`;
 
-      // Generate Curve25519 (X25519) identity locally
-      const identity = generateUserIdentity(cleanName, "Member", cleanName[0].toUpperCase());
+      // Generate a fresh Curve25519 identity, OR restore exact same account from Recovery Key / Shamir Shares
+      let identity;
+      if (mode === "restore") {
+        const raw = recoveryInput.trim();
+        if (!raw) {
+          setIsLoading(false);
+          setErrorMsg("Paste your 64-character recovery key or your Shamir guardian shares.");
+          return;
+        }
+        const lines = raw
+          .split(/[\r\n,;]+/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        let recoveredSecret = raw;
+        if (lines.some((l) => /^(?:SEK|CYP)-SHARE-/i.test(l))) {
+          const shareLines = lines.filter((l) => /^(?:SEK|CYP)-SHARE-/i.test(l));
+          recoveredSecret = recoverSecretShamir(shareLines);
+        }
+        identity = restoreUserIdentity(recoveredSecret, cleanName, "Member", cleanName[0].toUpperCase());
+      } else {
+        identity = generateUserIdentity(cleanName, "Member", cleanName[0].toUpperCase());
+      }
 
       // Encrypt 32-byte private key into local vault via PBKDF2 + AES-256-GCM
       const salt = new Uint8Array(16);
@@ -197,9 +221,63 @@ export default function RegisterPage({
           <SekurexLogo size={64} withText textPosition="below" />
         </div>
 
-        <p style={styles.subtitle}>Create your account</p>
+        <p style={styles.subtitle}>
+          {mode === "restore" ? "Restore your account" : "Create your account"}
+        </p>
+
+        <div style={{ display: "flex", background: "#090c10", borderRadius: "10px", padding: "4px", marginBottom: "18px", border: "1px solid rgba(255,255,255,0.06)" }}>
+          <button
+            type="button"
+            onClick={() => { setMode("create"); setErrorMsg(""); }}
+            style={{
+              flex: 1,
+              padding: "7px 10px",
+              borderRadius: "7px",
+              border: "none",
+              background: mode === "create" ? "rgba(24,201,115,0.16)" : "transparent",
+              color: mode === "create" ? "#18c973" : "#8b949e",
+              fontSize: "12.5px",
+              fontWeight: "600",
+              cursor: "pointer"
+            }}
+          >
+            New account
+          </button>
+          <button
+            type="button"
+            onClick={() => { setMode("restore"); setErrorMsg(""); }}
+            style={{
+              flex: 1,
+              padding: "7px 10px",
+              borderRadius: "7px",
+              border: "none",
+              background: mode === "restore" ? "rgba(24,201,115,0.16)" : "transparent",
+              color: mode === "restore" ? "#18c973" : "#8b949e",
+              fontSize: "12.5px",
+              fontWeight: "600",
+              cursor: "pointer"
+            }}
+          >
+            Restore account
+          </button>
+        </div>
 
         <form onSubmit={handleRegister} style={styles.form}>
+          {mode === "restore" && (
+            <div style={styles.field}>
+              <label style={styles.label}>Recovery key or Shamir shares</label>
+              <textarea
+                value={recoveryInput}
+                onChange={(e) => {
+                  setRecoveryInput(e.target.value);
+                  setErrorMsg("");
+                }}
+                placeholder="Paste your 64-character recovery key (or paste SEK-SHARE-... lines, one per line)"
+                rows={3}
+                style={{ ...styles.input, resize: "vertical", fontFamily: "'JetBrains Mono', monospace", fontSize: "11.5px" }}
+              />
+            </div>
+          )}
           <div style={styles.field}>
             <label style={styles.label}>Display name</label>
             <input
@@ -268,7 +346,15 @@ export default function RegisterPage({
             disabled={isLoading}
             style={{ ...styles.primaryBtn, opacity: isLoading ? 0.7 : 1 }}
           >
-            <span>{isLoading ? "Creating account..." : "Continue"}</span>
+            <span>
+              {isLoading
+                ? mode === "restore"
+                  ? "Restoring account..."
+                  : "Creating account..."
+                : mode === "restore"
+                ? "Restore & Continue"
+                : "Continue"}
+            </span>
             {!isLoading && <ArrowRight size={16} />}
           </button>
         </form>

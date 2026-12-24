@@ -8,6 +8,7 @@
 import {
   fillRandomBytes,
   generateUserIdentity,
+  restoreUserIdentity,
   clientEncryptMessage,
   clientDecryptMessage,
   deriveQueueId,
@@ -72,6 +73,12 @@ async function runAllTests() {
     wrongKeyAttempt.includes("Decryption Error"),
     "Wrong private key is rejected by AES-GCM authentication tag"
   );
+
+  const bobRestored = restoreUserIdentity(bob.privateKeyHex, "Bob Restored");
+  assert(bobRestored.publicKeyHex === bob.publicKeyHex, "restoreUserIdentity reproduces exact public key");
+  assert(bobRestored.queueId === bob.queueId, "restoreUserIdentity reproduces exact blind queue ID");
+  assert(bobRestored.sovereignId === bob.sovereignId, "restoreUserIdentity reproduces exact sovereign ID");
+  assert((await clientDecryptMessage(bobRestored, encryptedEnvelope)) === secretMessage, "Restored account decrypts original messages");
 
   // 3. Deterministic Safety Numbers
   console.log("\n--- 3. Deterministic Safety Numbers ---");
