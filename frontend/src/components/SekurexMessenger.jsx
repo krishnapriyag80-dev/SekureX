@@ -995,17 +995,113 @@ export default function SekurexMessenger({
     return () => clearInterval(timer);
   }, [activeCall ? true : false]);
 
-  // Connect local & remote media streams to video/audio elements reliably
+  // Connect local & remote media streams ONLY when stream/state changes (fixes 1-second video blinking!)
+  const callIsConnected = !!activeCall?.isConnected;
+  const callType = activeCall?.type || "";
+  const callVideoOff = !!activeCall?.isVideoOff;
   useEffect(() => {
-    if (activeCall && localStreamRef.current && localVideoRef.current) {
+    if (!callType) return;
+    if (localStreamRef.current && localVideoRef.current && localVideoRef.current.srcObject !== localStreamRef.current) {
       localVideoRef.current.srcObject = localStreamRef.current;
       localVideoRef.current.play().catch(() => {});
     }
-    if (activeCall && remoteStreamRef.current && remoteVideoRef.current) {
+    if (remoteStreamRef.current && remoteVideoRef.current && remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
       remoteVideoRef.current.srcObject = remoteStreamRef.current;
       remoteVideoRef.current.play().catch(() => {});
     }
-  }, [activeCall]);
+  }, [callIsConnected, callType, callVideoOff]);
+
+  // Android back gesture / hardware back button handler (exits open overlays or returns from chat to chat list before leaving app)
+  useEffect(() => {
+    window.__sekurexHandleBack = () => {
+      if (incomingCall) {
+        setIncomingCall(null);
+        return true;
+      }
+      if (previewImage) {
+        setPreviewImage(null);
+        return true;
+      }
+      if (previewDoc) {
+        setPreviewDoc(null);
+        return true;
+      }
+      if (showRightInfoDrawer) {
+        setShowRightInfoDrawer(false);
+        return true;
+      }
+      if (showRecoveryModal) {
+        setShowRecoveryModal(false);
+        return true;
+      }
+      if (showRatchetModal) {
+        setShowRatchetModal(false);
+        return true;
+      }
+      if (showVerifyModal) {
+        setShowVerifyModal(false);
+        return true;
+      }
+      if (inspectingMessage) {
+        setInspectingMessage(null);
+        return true;
+      }
+      if (showQrPairModal) {
+        setShowQrPairModal(false);
+        return true;
+      }
+      if (showNewChatModal) {
+        setShowNewChatModal(false);
+        return true;
+      }
+      if (showPrivacyVault) {
+        setShowPrivacyVault(false);
+        return true;
+      }
+      if (isAppMenuOpen) {
+        setIsAppMenuOpen(false);
+        return true;
+      }
+      if (isTimerDropdownOpen) {
+        setIsTimerDropdownOpen(false);
+        return true;
+      }
+      if (inChatSearchOpen) {
+        setInChatSearchOpen(false);
+        setInChatSearchQuery("");
+        return true;
+      }
+      if (selectedMsgId !== null) {
+        setSelectedMsgId(null);
+        return true;
+      }
+      if (isMobileChatOpen) {
+        setIsMobileChatOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete window.__sekurexHandleBack;
+    };
+  }, [
+    incomingCall,
+    previewImage,
+    previewDoc,
+    showRightInfoDrawer,
+    showRecoveryModal,
+    showRatchetModal,
+    showVerifyModal,
+    inspectingMessage,
+    showQrPairModal,
+    showNewChatModal,
+    showPrivacyVault,
+    isAppMenuOpen,
+    isTimerDropdownOpen,
+    inChatSearchOpen,
+    selectedMsgId,
+    isMobileChatOpen
+  ]);
 
   // Self-destruct countdown timer effect for ephemeral messages
   useEffect(() => {
@@ -1130,7 +1226,8 @@ export default function SekurexMessenger({
   const RTC_CONFIG = {
     iceServers: [
       { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" }
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:global.stun.twilio.com:3478" }
     ]
   };
 
@@ -1250,6 +1347,17 @@ export default function SekurexMessenger({
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        const st = pc.iceConnectionState;
+        if (st === "connected" || st === "completed") {
+          setActiveCall((prev) => (prev ? { ...prev, isConnected: true, statusNote: "" } : null));
+        } else if (st === "checking") {
+          setActiveCall((prev) => (prev ? { ...prev, statusNote: "Connecting peer-to-peer..." } : null));
+        } else if (st === "failed" || st === "disconnected") {
+          setActiveCall((prev) => (prev ? { ...prev, statusNote: "Blocked by mobile network/NAT (try Wi-Fi)" } : null));
+        }
+      };
+
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
@@ -1333,6 +1441,17 @@ export default function SekurexMessenger({
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        const st = pc.iceConnectionState;
+        if (st === "connected" || st === "completed") {
+          setActiveCall((prev) => (prev ? { ...prev, isConnected: true, statusNote: "" } : null));
+        } else if (st === "checking") {
+          setActiveCall((prev) => (prev ? { ...prev, statusNote: "Connecting peer-to-peer..." } : null));
+        } else if (st === "failed" || st === "disconnected") {
+          setActiveCall((prev) => (prev ? { ...prev, statusNote: "Blocked by mobile network/NAT (try Wi-Fi)" } : null));
+        }
+      };
+
       await pc.setRemoteDescription(new RTCSessionDescription(incomingCall.sdp));
 
       while (pendingCandidatesRef.current.length > 0) {
@@ -1382,8 +1501,8 @@ export default function SekurexMessenger({
   };
 
   // End Active Call
-  const handleEndCall = () => {
-    if (activeCall?.peer) {
+  const handleEndCall = (notifyPeer = true) => {
+    if (notifyPeer !== false && activeCall?.peer) {
       sendCallEnvelope({ callSignal: { action: "end" } }, activeCall.peer);
     }
     if (localStreamRef.current) {
@@ -1461,7 +1580,7 @@ export default function SekurexMessenger({
           pendingCandidatesRef.current.push(signal.candidate);
         }
       } else if (signal.action === "end") {
-        handleEndCall();
+        handleEndCall(false);
       }
     } catch (err) {
       console.warn("handleIncomingCallSignal error:", err);
@@ -3062,24 +3181,12 @@ export default function SekurexMessenger({
             {isMobileScreen && (
               <button
                 type="button"
-                className="session-mobile-menu-button"
-                onClick={() => setIsAppMenuOpen((open) => !open)}
-                aria-label="Open profile, features and settings"
-                aria-expanded={isAppMenuOpen}
-                title="Profile, features and settings"
-              >
-                <Menu size={20} />
-              </button>
-            )}
-            {isMobileScreen && (
-              <button
-                type="button"
                 onClick={() => setIsMobileChatOpen(false)}
                 style={{
                   background: "transparent",
                   border: "none",
                   color: "#3b82f6",
-                  padding: "4px 8px 4px 0",
+                  padding: "4px 6px 4px 0",
                   cursor: "pointer",
                   display: "flex",
                   alignItems: "center"
@@ -5276,8 +5383,10 @@ export default function SekurexMessenger({
               <h2 style={{ fontSize: "24px", fontWeight: "800", color: "#ffffff", marginBottom: "6px" }}>
                 {activeCall.peer?.name || "Peer"}
               </h2>
-              <div style={{ fontSize: "14px", fontFamily: "'JetBrains Mono', monospace", color: activeCall.isConnected ? "#10b981" : "#f59e0b" }}>
-                {activeCall.isConnected
+              <div style={{ fontSize: "14px", fontFamily: "'JetBrains Mono', monospace", color: activeCall.statusNote ? "#f59e0b" : activeCall.isConnected ? "#10b981" : "#f59e0b", textAlign: "center" }}>
+                {activeCall.statusNote
+                  ? activeCall.statusNote
+                  : activeCall.isConnected
                   ? `Connected: 0:${activeCall.duration.toString().padStart(2, "0")}`
                   : "Calling & Ringing..."}
               </div>

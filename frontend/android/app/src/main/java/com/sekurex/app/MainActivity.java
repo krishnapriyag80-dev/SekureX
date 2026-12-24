@@ -6,7 +6,9 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.WebView;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -52,6 +54,31 @@ public class MainActivity extends BridgeActivity {
         }
 
         requestMediaPermissionsIfNeeded();
+
+        // Route Android swipe-back gesture & back button into the web UI first
+        // (closes open drawers/modals or returns from chat to chat list before exiting app).
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView == null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
+                    return;
+                }
+                webView.evaluateJavascript(
+                    "(function(){ return !!(window.__sekurexHandleBack && window.__sekurexHandleBack()); })()",
+                    result -> {
+                        if (!"true".equals(result)) {
+                            setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            setEnabled(true);
+                        }
+                    }
+                );
+            }
+        });
     }
 
     private void requestMediaPermissionsIfNeeded() {
