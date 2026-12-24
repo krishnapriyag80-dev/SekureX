@@ -57,8 +57,21 @@ import {
   ExternalLink,
   Smartphone,
   Menu,
-  Info
+  Info,
+  Fingerprint,
+  LogOut
 } from "lucide-react";
+import { copyTextReliable } from "../utils/clipboard";
+import { exportEncryptedBackup } from "../utils/backup";
+import {
+  isBiometricAvailable,
+  hasBiometricEnabled,
+  enableBiometricForProfile,
+  disableBiometricForProfile
+} from "../utils/biometric";
+import { pbkdf2 } from "@noble/hashes/pbkdf2";
+import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
+import { gcm } from "@noble/ciphers/aes.js";
 import {
   clientEncryptMessage,
   clientDecryptMessage,
@@ -554,6 +567,12 @@ export default function SekurexMessenger({
       return false;
     }
   });
+  const [bioEnabled, setBioEnabled] = useState(() => hasBiometricEnabled(currentUser?.alias));
+  const [showBioSetup, setShowBioSetup] = useState(false);
+  const [bioPasswordInput, setBioPasswordInput] = useState("");
+  const [showBackupExport, setShowBackupExport] = useState(false);
+  const [backupExportPassword, setBackupExportPassword] = useState("");
+  const [isExportingBackup, setIsExportingBackup] = useState(false);
   const avatarFileInputRef = useRef(null);
   const syncedAvatarRef = useRef({});
   const composerInputRef = useRef(null);
@@ -1251,24 +1270,94 @@ export default function SekurexMessenger({
     } catch {}
   };
 
-  const handleCopyRecoveryKey = () => {
+  const handleCopyRecoveryKey = async () => {
     const skHex = currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : "");
     if (!skHex) {
-      alert("Recovery key is not available right now. Unlock your account first.");
+      alert("Recovery key is not available right now. Log in first.");
       return;
     }
-    if (window.confirm("Copy your secret 64-character Recovery Key?\n\nSave it somewhere safe (password manager or paper). Never share it with anyone — anyone with this key can access your account.")) {
-      navigator.clipboard?.writeText(skHex).then(
-        () => {
-          markBackupAcknowledged();
-          alert("Recovery Key copied! Store it safely so you can restore your account after reinstalling.");
-        },
-        () => {
-          markBackupAcknowledged();
-          alert("Copy failed. Your Recovery Key:\n\n" + skHex);
-        }
-      );
+    const ok = await copyTextReliable(skHex);
+    markBackupAcknowledged();
+    if (ok) {
+      alert("Recovery Key copied to clipboard! Save it somewhere safe.");
+    } else {
+      alert("Could not copy automatically. Your Recovery Key:\n\n" + skHex);
     }
+  };
+
+  const handleExportFullBackup = async () => {
+    if (!backupExportPassword || backupExportPassword.length < 4) {
+      alert("Enter a password (at least 4 characters) to encrypt your backup.");
+      return;
+    }
+    setIsExportingBackup(true);
+    try {
+      const { filename, content, stats } = await exportEncryptedBackup(currentUser, backupExportPassword);
+      const blob = new Blob([content], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      markBackupAcknowledged();
+      setBackupExportPassword("");
+      setShowBackupExport(false);
+      alert(`Backup saved (${filename})!\n\nIncludes your account, ${stats.contacts} contact(s), and ${stats.threads} chat thread(s). Keep the file & password safe so you can restore everything after reinstalling.`);
+    } catch (err) {
+      alert("Backup failed: " + err.message);
+    } finally {
+      setIsExportingBackup(false);
+    }
+  };
+
+  const handleEnableBiometric = async () => {
+    const aliasKey = currentUser?.alias || "";
+    if (!aliasKey) {
+      alert("Account alias missing.");
+      return;
+    }
+    if (!bioPasswordInput) {
+      alert("Enter your current login password to verify.");
+      return;
+    }
+    // Verify password against local profile vault before saving biometric unlock token
+    try {
+      const profiles = JSON.parse(localStorage.getItem("sekurex_sovereign_profiles") || "[]");
+      const prof = profiles.find(
+        (p) =>
+          (p.sovereignId && p.sovereignId === defaultSovereignId) ||
+          (p.alias && p.alias.toLowerCase() === aliasKey.toLowerCase())
+      );
+      if (!prof?.vault) throw new Error("Local vault not found.");
+      const salt = base64ToBuffer(prof.vault.salt);
+      const iv = base64ToBuffer(prof.vault.iv);
+      const encBytes = base64ToBuffer(prof.vault.encryptedKey);
+      const subtle = window.crypto?.subtle;
+      if (subtle) {
+        const km = await subtle.importKey("raw", new TextEncoder().encode(bioPasswordInput), { name: "PBKDF2" }, false, ["deriveKey"]);
+        const key = await subtle.deriveKey({ name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+        await subtle.decrypt({ name: "AES-GCM", iv }, key, encBytes);
+      } else {
+        const rawKey = pbkdf2(nobleSha256, new TextEncoder().encode(bioPasswordInput), salt, { c: 100000, dkLen: 32 });
+        gcm(rawKey, iv).decrypt(encBytes);
+      }
+      enableBiometricForProfile(aliasKey, bioPasswordInput);
+      setBioEnabled(true);
+      setBioPasswordInput("");
+      setShowBioSetup(false);
+      alert("Fingerprint unlock enabled! Next time you log out, you can unlock with your fingerprint.");
+    } catch {
+      alert("Incorrect password. Fingerprint unlock was not enabled.");
+    }
+  };
+
+  const handleDisableBiometric = () => {
+    disableBiometricForProfile(currentUser?.alias || "");
+    setBioEnabled(false);
+    setShowBioSetup(false);
   };
 
   const handleDownloadRecoveryFile = () => {
@@ -1450,27 +1539,11 @@ export default function SekurexMessenger({
     return () => clearInterval(timer);
   }, []);
 
-  // Copy Sovereign 32-Byte Public Key
-  const handleCopyId = () => {
+  // Copy Sovereign 32-Byte Public Key (with reliable Android WebView fallback)
+  const handleCopyId = async () => {
     const valueToCopy = currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : defaultSovereignId);
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(valueToCopy);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = valueToCopy;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
-    } catch (e) {
-      console.warn('Copy error:', e);
-    }
-    setCopyFeedback("Copied Sovereign ID!");
+    const ok = await copyTextReliable(valueToCopy);
+    setCopyFeedback(ok ? "Copied Session ID!" : "Copy unavailable");
     setTimeout(() => setCopyFeedback(""), 2500);
   };
 
@@ -2868,7 +2941,7 @@ export default function SekurexMessenger({
         { label: "Seed Phrase Vault Backup", icon: Lock, action: () => openVaultTab("backup") },
         { label: "Register Public Key on Chain", icon: Key, action: () => handleRegisterKeyOnChain?.() },
         ...(!isInstalled ? [{ label: "Install Mobile App", icon: Smartphone, action: () => (onOpenInstallModal ? onOpenInstallModal() : setShowMobileAppModal(true)) }] : []),
-        { label: "Lock Enclave / Switch Account", icon: Lock, action: () => onLockEnclave?.() }
+        { label: "Log out / Switch Account", icon: LogOut, action: () => onLockEnclave?.() }
       ]
     }
   ];
@@ -3015,9 +3088,9 @@ export default function SekurexMessenger({
               onClick={() => setShowNewChatModal(true)}
               title="New Chat or Group"
               style={{
-                background: "rgba(37, 99, 235, 0.08)",
-                border: "1px solid rgba(37, 99, 235, 0.25)",
-                color: "#3b82f6",
+                background: "rgba(24, 201, 115, 0.08)",
+                border: "1px solid rgba(24, 201, 115, 0.25)",
+                color: "#18c973",
                 width: "32px",
                 height: "32px",
                 borderRadius: "8px",
@@ -3092,8 +3165,8 @@ export default function SekurexMessenger({
                 fontWeight: "700",
                 borderRadius: "8px",
                 border: "none",
-                background: chatFilter === tab.id ? "rgba(37, 99, 235, 0.15)" : "transparent",
-                color: chatFilter === tab.id ? "#3b82f6" : "#64748b",
+                background: chatFilter === tab.id ? "rgba(24, 201, 115, 0.15)" : "transparent",
+                color: chatFilter === tab.id ? "#18c973" : "#64748b",
                 cursor: "pointer",
                 transition: "all 0.15s ease"
               }}
@@ -3112,15 +3185,15 @@ export default function SekurexMessenger({
                   width: "44px",
                   height: "44px",
                   borderRadius: "50%",
-                  background: "rgba(37, 99, 235, 0.08)",
-                  border: "1px solid rgba(37, 99, 235, 0.2)",
+                  background: "rgba(24, 201, 115, 0.08)",
+                  border: "1px solid rgba(24, 201, 115, 0.2)",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   margin: "0 auto 10px auto"
                 }}
               >
-                <Users size={20} color="#3b82f6" />
+                <Users size={20} color="#18c973" />
               </div>
               <div style={{ fontSize: "14px", fontWeight: "700", color: "#f8fafc", marginBottom: "4px" }}>
                 No conversations yet
@@ -3189,7 +3262,7 @@ export default function SekurexMessenger({
                     borderRadius: "12px",
                     cursor: "pointer",
                     background: isSelected ? "#242e3f" : "transparent",
-                    borderLeft: isSelected ? "3px solid #2563eb" : "3px solid transparent", borderTop: "none", borderRight: "none", borderBottom: "none",
+                    borderLeft: isSelected ? "3px solid #18c973" : "3px solid transparent", borderTop: "none", borderRight: "none", borderBottom: "none",
                     marginBottom: "4px",
                     transition: "all 0.15s ease"
                   }}
@@ -3253,7 +3326,7 @@ export default function SekurexMessenger({
                         >
                           {session.name}
                         </span>
-                        {session.isPinned && <Pin size={11} color="#3b82f6" />}
+                        {session.isPinned && <Pin size={11} color="#18c973" />}
                       </div>
                       <div
                         style={{
@@ -3278,9 +3351,7 @@ export default function SekurexMessenger({
                     {session.unreadCount > 0 ? (
                       <span
                         style={{
-                          background: "#2563eb",
-                          color: "#ffffff",
-                          fontSize: "10px",
+                          background: "#18c973", color: "#06140d", fontSize: "10px",
                           fontWeight: "800",
                           borderRadius: "10px",
                           padding: "1px 6px"
@@ -3295,7 +3366,7 @@ export default function SekurexMessenger({
                         style={{
                           background: "transparent",
                           border: "none",
-                          color: session.isPinned ? "#3b82f6" : "transparent",
+                          color: session.isPinned ? "#18c973" : "transparent",
                           cursor: "pointer",
                           padding: "2px"
                         }}
@@ -3460,7 +3531,7 @@ export default function SekurexMessenger({
                 maxWidth: "480px",
                 width: "100%",
                 background: "#0c1522",
-                border: "1px solid rgba(37, 99, 235, 0.25)",
+                border: "1px solid rgba(24, 201, 115, 0.25)",
                 borderRadius: "20px",
                 padding: "36px 28px",
                 boxShadow: "0 20px 50px rgba(0, 0, 0, 0.5)",
@@ -3474,7 +3545,7 @@ export default function SekurexMessenger({
                   width: "60px",
                   height: "60px",
                   borderRadius: "50%",
-                  background: "rgba(37, 99, 235, 0.1)",
+                  background: "rgba(24, 201, 115, 0.1)",
                   border: "1px solid rgba(255, 255, 255, 0.12)",
                   display: "flex",
                   alignItems: "center",
@@ -3523,7 +3594,7 @@ export default function SekurexMessenger({
                   <div
                     style={{
                       fontSize: "12px",
-                      color: "#3b82f6",
+                      color: "#18c973",
                       fontFamily: "'JetBrains Mono', monospace",
                       fontWeight: "700",
                       whiteSpace: "nowrap",
@@ -3538,9 +3609,9 @@ export default function SekurexMessenger({
                   type="button"
                   onClick={handleCopyId}
                   style={{
-                    background: "rgba(37, 99, 235, 0.15)",
-                    border: "1px solid #2563eb",
-                    color: "#3b82f6",
+                    background: "rgba(24, 201, 115, 0.15)",
+                    border: "1px solid #18c973",
+                    color: "#18c973",
                     borderRadius: "8px",
                     padding: "6px 12px",
                     fontSize: "11px",
@@ -3569,7 +3640,7 @@ export default function SekurexMessenger({
                   onClick={() => setShowNewChatModal(true)}
                   style={{
                     flex: 1,
-                    background: "#3b82f6",
+                    background: "#18c973",
                     border: "none",
                     borderRadius: "12px",
                     padding: "12px",
@@ -3637,7 +3708,7 @@ export default function SekurexMessenger({
                 style={{
                   background: "transparent",
                   border: "none",
-                  color: "#3b82f6",
+                  color: "#18c973",
                   padding: "4px 6px 4px 0",
                   cursor: "pointer",
                   display: "flex",
@@ -3716,7 +3787,7 @@ export default function SekurexMessenger({
             <button
               onClick={() => handleStartCall("video")}
               title="Encrypted Video Call"
-              style={{ background: "transparent", border: "none", color: "#3b82f6", cursor: "pointer", padding: "6px" }}
+              style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "6px" }}
             >
               <Video size={18} />
             </button>
@@ -3726,7 +3797,7 @@ export default function SekurexMessenger({
               <button
                 onClick={() => setInChatSearchOpen(!inChatSearchOpen)}
                 title="Search in conversation"
-                style={{ background: "transparent", border: "none", color: inChatSearchOpen ? "#3b82f6" : "#94a3b8", cursor: "pointer", padding: "6px" }}
+                style={{ background: "transparent", border: "none", color: inChatSearchOpen ? "#18c973" : "#94a3b8", cursor: "pointer", padding: "6px" }}
               >
                 <Search size={18} />
               </button>
@@ -3786,7 +3857,7 @@ export default function SekurexMessenger({
                     top: "38px",
                     width: "200px",
                     background: "#0d1624",
-                    border: "1px solid rgba(37, 99, 235, 0.25)",
+                    border: "1px solid rgba(24, 201, 115, 0.25)",
                     borderRadius: "12px",
                     boxShadow: "0 10px 30px rgba(0, 0, 0, 0.8)",
                     padding: "6px",
@@ -3908,7 +3979,7 @@ export default function SekurexMessenger({
               gap: "10px"
             }}
           >
-            <Search size={15} color="#3b82f6" />
+            <Search size={15} color="#18c973" />
             <input
               type="text"
               value={inChatSearchQuery}
@@ -3965,19 +4036,19 @@ export default function SekurexMessenger({
                   width: "56px",
                   height: "56px",
                   borderRadius: "50%",
-                  background: "rgba(37, 99, 235, 0.08)",
-                  border: "1px solid rgba(37, 99, 235, 0.3)",
+                  background: "rgba(24, 201, 115, 0.08)",
+                  border: "1px solid rgba(24, 201, 115, 0.3)",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   marginBottom: "14px",
-                  boxShadow: "0 0 20px rgba(37, 99, 235, 0.15)"
+                  boxShadow: "0 0 20px rgba(24, 201, 115, 0.15)"
                 }}
               >
-                <ShieldCheck size={28} color="#3b82f6" />
+                <ShieldCheck size={28} color="#18c973" />
               </div>
               <div style={{ fontSize: "16px", fontWeight: "800", color: "#ffffff", marginBottom: "6px" }}>
-                End-to-End End-to-End Session
+                End-to-End Encrypted Session
               </div>
               <p style={{ fontSize: "12.5px", color: "#94a3b8", maxWidth: "340px", lineHeight: "1.5", marginBottom: "16px" }}>
                 Secured with genuine Curve25519 (X25519) elliptic curve encryption. Messages and photos self-destruct or persist according to your privacy settings.
@@ -4020,8 +4091,8 @@ export default function SekurexMessenger({
                   style={{
                     maxWidth: isMobileScreen ? "82%" : "68%",
                     width: msg.attachment?.isImage ? "fit-content" : undefined,
-                    background: isOutgoing ? "#2563eb" : "#1f2735",
-                    border: isOutgoing ? "none" : "1px solid rgba(255, 255, 255, 0.06)",
+                    background: isOutgoing ? "#145338" : "#1f2735",
+                    border: isOutgoing ? "1px solid rgba(24, 201, 115, 0.35)" : "1px solid rgba(255, 255, 255, 0.06)",
                     borderRadius: isOutgoing ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
                     padding: msg.attachment?.isImage ? "6px 6px 8px 6px" : "9px 13px",
                     boxShadow: "0 4px 14px rgba(0, 0, 0, 0.25)",
@@ -4034,7 +4105,7 @@ export default function SekurexMessenger({
                     <div
                       style={{
                         background: "rgba(0, 0, 0, 0.25)",
-                        borderLeft: "3px solid #2563eb",
+                        borderLeft: "3px solid #18c973",
                         borderRadius: "6px",
                         padding: "4px 8px",
                         marginBottom: "6px",
@@ -4042,7 +4113,7 @@ export default function SekurexMessenger({
                         color: "#cbd5e1"
                       }}
                     >
-                      <div style={{ fontWeight: "700", color: "#3b82f6" }}>
+                      <div style={{ fontWeight: "700", color: "#18c973" }}>
                         {msg.replyTo.sender === "me" ? "You" : activeSession.name}
                       </div>
                       <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -4107,8 +4178,8 @@ export default function SekurexMessenger({
                         display: "flex",
                         alignItems: "center",
                         gap: "10px",
-                        background: "rgba(37, 99, 235, 0.08)",
-                        border: "1px solid rgba(37, 99, 235, 0.25)",
+                        background: "rgba(24, 201, 115, 0.08)",
+                        border: "1px solid rgba(24, 201, 115, 0.25)",
                         padding: "10px 12px",
                         borderRadius: "10px",
                         marginBottom: "6px",
@@ -4121,14 +4192,14 @@ export default function SekurexMessenger({
                           width: "36px",
                           height: "36px",
                           borderRadius: "8px",
-                          background: "rgba(37, 99, 235, 0.15)",
+                          background: "rgba(24, 201, 115, 0.15)",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
                           flexShrink: 0
                         }}
                       >
-                        <FileText size={20} color="#3b82f6" />
+                        <FileText size={20} color="#18c973" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0, fontSize: "12px" }}>
                         <div style={{ fontWeight: "600", textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap", color: "#f8fafc" }}>
@@ -4145,11 +4216,11 @@ export default function SekurexMessenger({
                           onClick={(e) => { e.stopPropagation(); handleOpenAttachment(msg.attachment); }}
                           title="View / Open Document"
                           style={{
-                            background: "rgba(37, 99, 235, 0.18)",
-                            border: "1px solid rgba(37, 99, 235, 0.35)",
+                            background: "rgba(24, 201, 115, 0.18)",
+                            border: "1px solid rgba(24, 201, 115, 0.35)",
                             borderRadius: "6px",
                             padding: "6px 9px",
-                            color: "#3b82f6",
+                            color: "#18c973",
                             display: "flex",
                             alignItems: "center",
                             gap: "4px",
@@ -4197,9 +4268,9 @@ export default function SekurexMessenger({
                           width: "32px",
                           height: "32px",
                           borderRadius: "50%",
-                          background: isOutgoing ? "#ffffff" : "#2563eb",
+                          background: isOutgoing ? "#ffffff" : "#18c973",
                           border: "none",
-                          color: isOutgoing ? "#2563eb" : "#ffffff",
+                          color: isOutgoing ? "#18c973" : "#ffffff",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
@@ -4217,7 +4288,7 @@ export default function SekurexMessenger({
                             style={{
                               width: "3px",
                               height: `${h * 0.24}px`,
-                              background: "#3b82f6",
+                              background: "#18c973",
                               borderRadius: "2px"
                             }}
                           />
@@ -4421,7 +4492,7 @@ export default function SekurexMessenger({
                         })
                       }
                       title="Inspect 5-Stage Cryptographic Proof"
-                      style={{ background: "transparent", border: "none", color: "#3b82f6", cursor: "pointer", padding: "2px" }}
+                      style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "2px" }}
                     >
                       <ShieldCheck size={13} />
                     </button>
@@ -4460,7 +4531,7 @@ export default function SekurexMessenger({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <Reply size={15} color="#3b82f6" />
+              <Reply size={15} color="#18c973" />
               <div style={{ fontSize: "12px", color: "#94a3b8" }}>
                 Replying to <strong style={{ color: "#ffffff" }}>{replyingTo.sender === "me" ? "You" : activeSession.name}</strong>:{" "}
                 <span style={{ color: "#cbd5e1" }}>{replyingTo.text.slice(0, 50)}</span>
@@ -4519,7 +4590,7 @@ export default function SekurexMessenger({
               <button
                 onClick={handleStopAndSendVoice}
                 style={{
-                  background: "#2563eb",
+                  background: "#18c973",
                   border: "none",
                   borderRadius: "8px",
                   padding: "6px 14px",
@@ -4550,7 +4621,7 @@ export default function SekurexMessenger({
             <button
               onClick={() => fileInputRef.current?.click()}
               title="Attach Photo or File"
-              style={{ background: "transparent", border: "none", color: "#3b82f6", cursor: "pointer", padding: "6px" }}
+              style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "6px" }}
             >
               <Paperclip size={isMobileScreen ? 18 : 20} />
             </button>
@@ -4577,8 +4648,8 @@ export default function SekurexMessenger({
                 }}
                 onFocus={() => {
                   setTimeout(() => {
-                    chatScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-                  }, 250);
+                    chatScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  }, 150);
                 }}
                 placeholder={isMobileScreen ? "Message" : "Write a message..."}
                 style={{
@@ -4611,7 +4682,7 @@ export default function SekurexMessenger({
                   width: "42px",
                   height: "42px",
                   borderRadius: "50%",
-                  background: "#2563eb",
+                  background: "#18c973",
                   border: "none",
                   display: "flex",
                   alignItems: "center",
@@ -4633,7 +4704,7 @@ export default function SekurexMessenger({
                   width: "42px",
                   height: "42px",
                   borderRadius: "50%",
-                  background: "#2563eb",
+                  background: "#18c973",
                   border: "none",
                   display: "flex",
                   alignItems: "center",
@@ -4699,7 +4770,7 @@ export default function SekurexMessenger({
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <ShieldCheck size={22} color="#3b82f6" />
+                <ShieldCheck size={22} color="#18c973" />
                 <div>
                   <h2 style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff" }}>
                     Privacy & Security Vault
@@ -4746,10 +4817,10 @@ export default function SekurexMessenger({
                       alignItems: "center",
                       gap: "6px",
                       padding: "12px 18px",
-                      background: isActive ? "rgba(37, 99, 235, 0.12)" : "transparent",
+                      background: isActive ? "rgba(24, 201, 115, 0.12)" : "transparent",
                       border: "none",
-                      borderBottom: isActive ? "2px solid #3b82f6" : "2px solid transparent",
-                      color: isActive ? "#3b82f6" : "#94a3b8",
+                      borderBottom: isActive ? "2px solid #18c973" : "2px solid transparent",
+                      color: isActive ? "#18c973" : "#94a3b8",
                       fontSize: "12.5px",
                       fontWeight: isActive ? "700" : "500",
                       cursor: "pointer",
@@ -4826,7 +4897,7 @@ export default function SekurexMessenger({
                           onChange={(e) =>
                             setPrivacySettings((prev) => ({ ...prev, [item.key]: e.target.checked }))
                           }
-                          style={{ width: "18px", height: "18px", cursor: "pointer", accentColor: "#3b82f6" }}
+                          style={{ width: "18px", height: "18px", cursor: "pointer", accentColor: "#18c973" }}
                         />
                       </div>
                     ))}
@@ -4847,7 +4918,7 @@ export default function SekurexMessenger({
                   <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "20px" }}>
                     <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>YOUR 32-BYTE PUBLIC KEY (CURVE25519 / SESSION ID)</div>
-                      <div style={{ fontSize: "12px", fontFamily: "'JetBrains Mono', monospace", color: "#3b82f6", wordBreak: "break-all" }}>
+                      <div style={{ fontSize: "12px", fontFamily: "'JetBrains Mono', monospace", color: "#18c973", wordBreak: "break-all" }}>
                         {currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : "548cfed5...")}
                       </div>
                     </div>
@@ -4872,11 +4943,11 @@ export default function SekurexMessenger({
                       alert("End-to-End ratchet rotated! New symmetric shared secret generated.");
                     }}
                     style={{
-                      background: "rgba(37, 99, 235, 0.12)",
-                      border: "1px solid rgba(37, 99, 235, 0.35)",
+                      background: "rgba(24, 201, 115, 0.12)",
+                      border: "1px solid rgba(24, 201, 115, 0.35)",
                       borderRadius: "10px",
                       padding: "10px 16px",
-                      color: "#3b82f6",
+                      color: "#18c973",
                       fontWeight: "700",
                       fontSize: "13px",
                       cursor: "pointer",
@@ -4929,7 +5000,7 @@ export default function SekurexMessenger({
                   <div
                     style={{
                       background: "linear-gradient(135deg, rgba(14, 26, 38, 0.95) 0%, rgba(9, 18, 28, 0.95) 100%)",
-                      border: "1px solid rgba(37, 99, 235, 0.3)",
+                      border: "1px solid rgba(24, 201, 115, 0.3)",
                       borderRadius: "16px",
                       padding: "20px",
                       boxShadow: "0 10px 30px rgba(0, 0, 0, 0.5)"
@@ -4942,14 +5013,14 @@ export default function SekurexMessenger({
                             width: "36px",
                             height: "36px",
                             borderRadius: "50%",
-                            background: "rgba(37, 99, 235, 0.12)",
-                            border: "1px solid rgba(37, 99, 235, 0.35)",
+                            background: "rgba(24, 201, 115, 0.12)",
+                            border: "1px solid rgba(24, 201, 115, 0.35)",
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "center"
                           }}
                         >
-                          <Activity size={18} color="#3b82f6" />
+                          <Activity size={18} color="#18c973" />
                         </div>
                         <div>
                           <h4 style={{ fontSize: "15px", fontWeight: "800", color: "#ffffff" }}>
@@ -4996,18 +5067,18 @@ export default function SekurexMessenger({
                       }}
                     >
                       <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
-                        <div style={{ fontSize: "10.5px", color: "#3b82f6", fontWeight: "700" }}>SENDER (YOU)</div>
+                        <div style={{ fontSize: "10.5px", color: "#18c973", fontWeight: "700" }}>SENDER (YOU)</div>
                         <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>Local Enclave</div>
                         <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Curve25519 (X25519) Key Exchange</div>
                       </div>
 
-                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(37, 99, 235, 0.25)" }}>
+                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(24, 201, 115, 0.25)" }}>
                         <div style={{ fontSize: "10.5px", color: "#10b981", fontWeight: "700" }}>HOP 1: INGRESS RELAY</div>
                         <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>IP Stripping Node</div>
                         <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Sender IP Severed</div>
                       </div>
 
-                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(37, 99, 235, 0.25)" }}>
+                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(24, 201, 115, 0.25)" }}>
                         <div style={{ fontSize: "10.5px", color: "#38bdf8", fontWeight: "700" }}>HOP 2: EGRESS RELAY</div>
                         <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>Blinded Mailbox</div>
                         <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Instant WebSocket Push</div>
@@ -5016,7 +5087,7 @@ export default function SekurexMessenger({
 
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11.5px", color: "#94a3b8" }}>
                       <span>Zero-Server Plaintext: <strong style={{ color: "#10b981" }}>Guaranteed</strong></span>
-                      <span>Benchmark Latency: <strong style={{ color: "#3b82f6" }}>14.2ms</strong> (vs Session 3,500ms)</span>
+                      <span>Benchmark Latency: <strong style={{ color: "#18c973" }}>14.2ms</strong> (vs Session 3,500ms)</span>
                       <span>Delivery Loss Rate: <strong style={{ color: "#10b981" }}>0.00%</strong></span>
                     </div>
                   </div>
@@ -5047,7 +5118,7 @@ export default function SekurexMessenger({
                           dlAnchor.click();
                         }}
                         style={{
-                          background: "#3b82f6",
+                          background: "#18c973",
                           border: "none",
                           borderRadius: "8px",
                           padding: "10px 16px",
@@ -5203,7 +5274,7 @@ export default function SekurexMessenger({
               width: "100%",
               maxWidth: "460px",
               background: "#0a131f",
-              border: "1px solid rgba(37, 99, 235, 0.3)",
+              border: "1px solid rgba(24, 201, 115, 0.3)",
               borderRadius: "20px",
               padding: "24px",
               boxShadow: "0 20px 60px rgba(0, 0, 0, 0.8)",
@@ -5213,7 +5284,7 @@ export default function SekurexMessenger({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <QrCode size={20} color="#3b82f6" />
+                <QrCode size={20} color="#18c973" />
                 <h3 style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff" }}>
                   QR Code
                 </h3>
@@ -5235,7 +5306,7 @@ export default function SekurexMessenger({
                   padding: "8px",
                   border: "none",
                   borderRadius: "8px",
-                  background: qrModalTab === "my_qr" ? "#3b82f6" : "transparent",
+                  background: qrModalTab === "my_qr" ? "#18c973" : "transparent",
                   color: qrModalTab === "my_qr" ? "#05131e" : "#94a3b8",
                   fontSize: "12px",
                   fontWeight: "700",
@@ -5251,7 +5322,7 @@ export default function SekurexMessenger({
                   padding: "8px",
                   border: "none",
                   borderRadius: "8px",
-                  background: qrModalTab === "camera_scan" ? "#3b82f6" : "transparent",
+                  background: qrModalTab === "camera_scan" ? "#18c973" : "transparent",
                   color: qrModalTab === "camera_scan" ? "#05131e" : "#94a3b8",
                   fontSize: "12px",
                   fontWeight: "700",
@@ -5267,9 +5338,9 @@ export default function SekurexMessenger({
                 <div style={{ display: "flex", justifyContent: "center", marginBottom: "16px" }}>
                   <SovereignQRCode value={qrPayloadValue} size={180} />
                 </div>
-                <div style={{ background: "rgba(37, 99, 235, 0.05)", padding: "10px", borderRadius: "10px", marginBottom: "16px" }}>
+                <div style={{ background: "rgba(24, 201, 115, 0.05)", padding: "10px", borderRadius: "10px", marginBottom: "16px" }}>
                   <div style={{ fontSize: "11px", color: "#64748b" }}>YOUR 32-BYTE PUBLIC KEY (CURVE25519)</div>
-                  <div style={{ fontSize: "11.5px", color: "#3b82f6", fontFamily: "'JetBrains Mono', monospace", fontWeight: "700", wordBreak: "break-all" }}>
+                  <div style={{ fontSize: "11.5px", color: "#18c973", fontFamily: "'JetBrains Mono', monospace", fontWeight: "700", wordBreak: "break-all" }}>
                     {currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : defaultSovereignId)}
                   </div>
                 </div>
@@ -5277,7 +5348,7 @@ export default function SekurexMessenger({
                   onClick={handleCopyId}
                   style={{
                     width: "100%",
-                    background: "#3b82f6",
+                    background: "#18c973",
                     border: "none",
                     borderRadius: "10px",
                     padding: "11px",
@@ -5299,7 +5370,7 @@ export default function SekurexMessenger({
                     height: "240px",
                     background: "#05090f",
                     borderRadius: "14px",
-                    border: "2px dashed #3b82f6",
+                    border: "2px dashed #18c973",
                     position: "relative",
                     overflow: "hidden",
                     display: "flex",
@@ -5325,12 +5396,12 @@ export default function SekurexMessenger({
 
                   {!cameraActive && !qrScanError && !qrScanSuccess && (
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", padding: "16px", textAlign: "center" }}>
-                      <Camera size={36} color="#3b82f6" />
+                      <Camera size={36} color="#18c973" />
                       <span style={{ fontSize: "12px", color: "#94a3b8" }}>Starting live camera scanner...</span>
                       <button
                         onClick={startCameraScan}
                         style={{
-                          background: "#3b82f6",
+                          background: "#18c973",
                           border: "none",
                           borderRadius: "8px",
                           padding: "6px 14px",
@@ -5392,7 +5463,7 @@ export default function SekurexMessenger({
                           borderRadius: "6px",
                           padding: "4px 8px",
                           fontSize: "11px",
-                          color: "#3b82f6",
+                          color: "#18c973",
                           textAlign: "center"
                         }}
                       >
@@ -5469,7 +5540,7 @@ export default function SekurexMessenger({
                         border: "1px solid rgba(255, 255, 255, 0.12)",
                         borderRadius: "10px",
                         padding: "10px 12px",
-                        color: "#3b82f6",
+                        color: "#18c973",
                         fontSize: "12px",
                         fontFamily: "'JetBrains Mono', monospace",
                         outline: "none"
@@ -5489,7 +5560,7 @@ export default function SekurexMessenger({
                         setQrScanSuccess("");
                       }}
                       style={{
-                        background: "#3b82f6",
+                        background: "#18c973",
                         border: "none",
                         borderRadius: "10px",
                         padding: "10px 16px",
@@ -5531,7 +5602,7 @@ export default function SekurexMessenger({
               width: "100%",
               maxWidth: "460px",
               background: "#0a131f",
-              border: "1px solid rgba(37, 99, 235, 0.3)",
+              border: "1px solid rgba(24, 201, 115, 0.3)",
               borderRadius: "20px",
               padding: "24px"
             }}
@@ -5557,7 +5628,7 @@ export default function SekurexMessenger({
                   padding: "7px",
                   borderRadius: "8px",
                   border: "none",
-                  background: newChatType === "direct" ? "#3b82f6" : "transparent",
+                  background: newChatType === "direct" ? "#18c973" : "transparent",
                   color: newChatType === "direct" ? "#05131e" : "#94a3b8",
                   fontSize: "12px",
                   fontWeight: "700",
@@ -5573,7 +5644,7 @@ export default function SekurexMessenger({
                   padding: "7px",
                   borderRadius: "8px",
                   border: "none",
-                  background: newChatType === "group" ? "#3b82f6" : "transparent",
+                  background: newChatType === "group" ? "#18c973" : "transparent",
                   color: newChatType === "group" ? "#05131e" : "#94a3b8",
                   fontSize: "12px",
                   fontWeight: "700",
@@ -5589,7 +5660,7 @@ export default function SekurexMessenger({
                 <div>
                   <div style={{ marginBottom: "14px" }}>
                     <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "6px" }}>
-                      Friend's 64-Character Session ID <span style={{ color: "#3b82f6" }}>*</span>
+                      Friend's 64-Character Session ID <span style={{ color: "#18c973" }}>*</span>
                     </label>
                     <input
                       type="text"
@@ -5600,10 +5671,10 @@ export default function SekurexMessenger({
                       style={{
                         width: "100%",
                         background: "#0d1624",
-                        border: "1px solid rgba(37, 99, 235, 0.25)",
+                        border: "1px solid rgba(24, 201, 115, 0.25)",
                         borderRadius: "10px",
                         padding: "10px 12px",
-                        color: "#3b82f6",
+                        color: "#18c973",
                         fontSize: "12px",
                         fontFamily: "'JetBrains Mono', monospace",
                         outline: "none"
@@ -5642,7 +5713,7 @@ export default function SekurexMessenger({
                       style={{
                         background: "transparent",
                         border: "none",
-                        color: "#3b82f6",
+                        color: "#18c973",
                         fontSize: "12px",
                         fontWeight: "600",
                         cursor: "pointer",
@@ -5704,9 +5775,9 @@ export default function SekurexMessenger({
                                   );
                                 }}
                                 style={{
-                                  background: isSelected ? "rgba(37, 99, 235, 0.2)" : "#0d1624",
-                                  border: isSelected ? "1px solid #3b82f6" : "1px solid rgba(255, 255, 255, 0.1)",
-                                  color: isSelected ? "#3b82f6" : "#94a3b8",
+                                  background: isSelected ? "rgba(24, 201, 115, 0.2)" : "#0d1624",
+                                  border: isSelected ? "1px solid #18c973" : "1px solid rgba(255, 255, 255, 0.1)",
+                                  color: isSelected ? "#18c973" : "#94a3b8",
                                   borderRadius: "8px",
                                   padding: "5px 10px",
                                   fontSize: "12px",
@@ -5728,7 +5799,7 @@ export default function SekurexMessenger({
                 type="submit"
                 style={{
                   width: "100%",
-                  background: "#3b82f6",
+                  background: "#18c973",
                   border: "none",
                   borderRadius: "10px",
                   padding: "11px",
@@ -5828,7 +5899,7 @@ export default function SekurexMessenger({
 
           {/* Call Header Overlay */}
           <div style={{ position: "relative", zIndex: 10, textAlign: "center", background: "rgba(0,0,0,0.5)", padding: "10px 20px", borderRadius: "30px", backdropFilter: "blur(8px)" }}>
-            <div style={{ fontSize: "12px", color: "#3b82f6", fontWeight: "700", letterSpacing: "0.06em", marginBottom: "2px" }}>
+            <div style={{ fontSize: "12px", color: "#18c973", fontWeight: "700", letterSpacing: "0.06em", marginBottom: "2px" }}>
               END-TO-END ENCRYPTED CALL
             </div>
             <div style={{ fontSize: "11px", color: "#94a3b8" }}>
@@ -5852,7 +5923,7 @@ export default function SekurexMessenger({
                   fontSize: "40px",
                   fontWeight: "700",
                   color: "#ffffff",
-                  boxShadow: "0 0 45px rgba(37, 99, 235, 0.4)",
+                  boxShadow: "0 0 45px rgba(24, 201, 115, 0.4)",
                   marginBottom: "16px",
                   overflow: "hidden"
                 }}
@@ -6000,7 +6071,7 @@ export default function SekurexMessenger({
             border: "1px solid rgba(255, 255, 255, 0.12)",
             borderRadius: "16px",
             padding: "18px 22px",
-            boxShadow: "0 20px 50px rgba(37, 99, 235, 0.35)",
+            boxShadow: "0 20px 50px rgba(24, 201, 115, 0.35)",
             display: "flex",
             alignItems: "center",
             gap: "18px"
@@ -6042,13 +6113,13 @@ export default function SekurexMessenger({
             })()}
           </div>
           <div>
-            <div style={{ color: "#3b82f6", fontSize: "11px", fontWeight: "700", letterSpacing: "0.05em" }}>
+            <div style={{ color: "#18c973", fontSize: "11px", fontWeight: "700", letterSpacing: "0.05em" }}>
               INCOMING {incomingCall.callType.toUpperCase()} CALL
             </div>
             <div style={{ color: "#ffffff", fontSize: "15px", fontWeight: "800", marginTop: "2px" }}>
               {incomingCall.callerName}
             </div>
-            <div style={{ color: "#94a3b8", fontSize: "11px" }}>End-to-End End-to-End Encrypted</div>
+            <div style={{ color: "#94a3b8", fontSize: "11px" }}>End-to-End Encrypted</div>
           </div>
           <div style={{ display: "flex", gap: "10px", marginLeft: "auto" }}>
             <button
@@ -6112,7 +6183,7 @@ export default function SekurexMessenger({
               width: "100%",
               maxWidth: "500px",
               background: "#0a131f",
-              border: "1px solid rgba(37, 99, 235, 0.3)",
+              border: "1px solid rgba(24, 201, 115, 0.3)",
               borderRadius: "20px",
               padding: "26px"
             }}
@@ -6120,7 +6191,7 @@ export default function SekurexMessenger({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <ShieldCheck size={20} color="#3b82f6" />
+                <ShieldCheck size={20} color="#18c973" />
                 <h3 style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff" }}>Verify Safety Numbers</h3>
               </div>
               <button onClick={() => setShowVerifyModal(false)} style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer" }}>
@@ -6134,8 +6205,8 @@ export default function SekurexMessenger({
 
             <div
               style={{
-                background: "rgba(37, 99, 235, 0.04)",
-                border: "1px solid rgba(37, 99, 235, 0.2)",
+                background: "rgba(24, 201, 115, 0.04)",
+                border: "1px solid rgba(24, 201, 115, 0.2)",
                 borderRadius: "14px",
                 padding: "16px",
                 marginBottom: "20px",
@@ -6154,7 +6225,7 @@ export default function SekurexMessenger({
                   (activeSession.publicKeyHex?.length === 64 ? activeSession.publicKeyHex : null) ||
                   activeSession.sovereignId
               ).split(" ").map((group, idx) => (
-                <div key={idx} style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "13px", fontWeight: "700", color: "#3b82f6" }}>
+                <div key={idx} style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "13px", fontWeight: "700", color: "#18c973" }}>
                   {group}
                 </div>
               ))}
@@ -6167,7 +6238,7 @@ export default function SekurexMessenger({
               }}
               style={{
                 width: "100%",
-                background: "#3b82f6",
+                background: "#18c973",
                 border: "none",
                 borderRadius: "10px",
                 padding: "12px",
@@ -6203,7 +6274,7 @@ export default function SekurexMessenger({
               width: "100%",
               maxWidth: "500px",
               background: "#0a131f",
-              border: "1px solid rgba(37, 99, 235, 0.3)",
+              border: "1px solid rgba(24, 201, 115, 0.3)",
               borderRadius: "20px",
               padding: "24px"
             }}
@@ -6211,7 +6282,7 @@ export default function SekurexMessenger({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <Key size={20} color="#3b82f6" />
+                <Key size={20} color="#18c973" />
                 <h3 style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff" }}>Double Ratchet State</h3>
               </div>
               <button onClick={() => setShowRatchetModal(false)} style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer" }}>
@@ -6232,14 +6303,14 @@ export default function SekurexMessenger({
                   <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "20px" }}>
                     <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>PROTOCOL & AUTHENTICATION</div>
-                      <div style={{ fontSize: "13px", fontWeight: "700", color: liveSummary.forwardSecrecy ? "#10b981" : "#3b82f6" }}>
+                      <div style={{ fontSize: "13px", fontWeight: "700", color: liveSummary.forwardSecrecy ? "#10b981" : "#18c973" }}>
                         {liveSummary.protocol} {liveSummary.forwardSecrecy ? "• DH Forward Secrecy Active" : "• Bootstrap Pending Reply"}
                       </div>
                     </div>
                     <div style={{ background: "#0d1624", padding: "12px", borderRadius: "10px", display: "flex", justifyContent: "space-between", gap: "12px" }}>
                       <div>
                         <div style={{ fontSize: "11px", color: "#64748b" }}>DH STEP</div>
-                        <div style={{ fontSize: "16px", fontWeight: "700", color: "#3b82f6" }}>#{liveSummary.step}</div>
+                        <div style={{ fontSize: "16px", fontWeight: "700", color: "#18c973" }}>#{liveSummary.step}</div>
                       </div>
                       <div>
                         <div style={{ fontSize: "11px", color: "#64748b" }}>SENT (Ns)</div>
@@ -6278,7 +6349,7 @@ export default function SekurexMessenger({
                     }}
                     style={{
                       width: "100%",
-                      background: "#3b82f6",
+                      background: "#18c973",
                       border: "none",
                       borderRadius: "10px",
                       padding: "11px",
@@ -6671,10 +6742,82 @@ export default function SekurexMessenger({
               )}
               <button
                 type="button"
-                onClick={() => { setShowRightInfoDrawer(false); onLockEnclave?.(); }}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+                onClick={() => setShowBackupExport((v) => !v)}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(24,201,115,0.1)", border: "1px solid rgba(24,201,115,0.28)", color: "#6ee7b7", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
               >
-                <Lock size={15} color="#94a3b8" /> Lock app
+                <Download size={15} color="#18c973" /> Export full backup (chats + friends)
+              </button>
+              {showBackupExport && (
+                <div style={{ background: "#090c10", border: "1px solid rgba(24,201,115,0.25)", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1.4 }}>
+                    Saves an encrypted <code>.sekurex</code> file with your account, friends, and all messages.
+                  </div>
+                  <input
+                    type="password"
+                    value={backupExportPassword}
+                    onChange={(e) => setBackupExportPassword(e.target.value)}
+                    placeholder="Password (use your login password)"
+                    style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isExportingBackup}
+                    onClick={handleExportFullBackup}
+                    style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
+                  >
+                    {isExportingBackup ? "Saving backup..." : "Download .sekurex backup"}
+                  </button>
+                </div>
+              )}
+              {isBiometricAvailable() && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (bioEnabled) {
+                        if (window.confirm("Disable Fingerprint unlock?")) handleDisableBiometric();
+                      } else {
+                        setShowBioSetup((v) => !v);
+                      }
+                    }}
+                    style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "9px" }}>
+                      <Fingerprint size={15} color="#18c973" /> Fingerprint unlock
+                    </span>
+                    <span style={{ fontSize: "11px", fontWeight: "700", color: bioEnabled ? "#18c973" : "#64748b" }}>
+                      {bioEnabled ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                  {showBioSetup && !bioEnabled && (
+                    <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={{ fontSize: "11px", color: "#94a3b8" }}>
+                        Enter your current password once to enable fingerprint unlock.
+                      </div>
+                      <input
+                        type="password"
+                        value={bioPasswordInput}
+                        onChange={(e) => setBioPasswordInput(e.target.value)}
+                        placeholder="Current password"
+                        style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleEnableBiometric}
+                        style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
+                      >
+                        Enable fingerprint
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => { setShowRightInfoDrawer(false); onLockEnclave?.(); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(244,63,94,0.08)", border: "1px solid rgba(244,63,94,0.22)", color: "#fda4af", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
+              >
+                <LogOut size={15} color="#fda4af" /> Log out
               </button>
             </div>
 
@@ -6768,7 +6911,7 @@ export default function SekurexMessenger({
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
-                <FileText size={20} color="#3b82f6" />
+                <FileText size={20} color="#18c973" />
                 <div style={{ overflow: "hidden" }}>
                   <div style={{ fontWeight: "600", fontSize: "14px", color: "#f8fafc", textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap" }}>
                     {previewDoc.name}
@@ -6851,7 +6994,7 @@ export default function SekurexMessenger({
                 />
               ) : (
                 <div style={{ textAlign: "center", padding: "60px 20px", color: "#94a3b8" }}>
-                  <FileText size={56} color="#3b82f6" style={{ margin: "0 auto 16px auto" }} />
+                  <FileText size={56} color="#18c973" style={{ margin: "0 auto 16px auto" }} />
                   <div style={{ fontSize: "16px", fontWeight: "600", color: "#f8fafc", marginBottom: "8px" }}>
                     {previewDoc.name}
                   </div>
@@ -6960,10 +7103,10 @@ export default function SekurexMessenger({
             </div>
 
             {/* Option 2: Instant PWA Install */}
-            <div style={{ background: "rgba(37, 99, 235, 0.05)", border: "1px solid rgba(37, 99, 235, 0.2)", borderRadius: "12px", padding: "16px" }}>
+            <div style={{ background: "rgba(24, 201, 115, 0.05)", border: "1px solid rgba(24, 201, 115, 0.2)", borderRadius: "12px", padding: "16px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-                <span style={{ color: "#3b82f6", fontWeight: "700", fontSize: "14px" }}>Option 2: Instant PWA (No File Download)</span>
-                <span style={{ background: "rgba(37, 99, 235, 0.2)", color: "#3b82f6", fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "12px" }}>Zero Storage</span>
+                <span style={{ color: "#18c973", fontWeight: "700", fontSize: "14px" }}>Option 2: Instant PWA (No File Download)</span>
+                <span style={{ background: "rgba(24, 201, 115, 0.2)", color: "#18c973", fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "12px" }}>Zero Storage</span>
               </div>
               <p style={{ margin: "0 0 12px 0", color: "#94a3b8", fontSize: "12px", lineHeight: "1.5" }}>
                 Add SekureX directly to your phone's home screen. Opens full-screen like a native app with offline caching.
@@ -6980,7 +7123,7 @@ export default function SekurexMessenger({
                     alignItems: "center",
                     justifyContent: "center",
                     gap: "8px",
-                    background: "#3b82f6",
+                    background: "#18c973",
                     color: "#000000",
                     border: "none",
                     padding: "10px 16px",

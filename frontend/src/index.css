@@ -11,15 +11,15 @@
   --bg-active: #242e3f;
 
   --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-active: #2563eb;
+  --border-active: #18c973;
   --border-glass: rgba(255, 255, 255, 0.08);
 
   --text-primary: #f3f4f6;
   --text-secondary: #9ca3af;
   --text-muted: #6b7280;
 
-  --primary-accent: #2563eb;
-  --primary-accent-hover: #1d4ed8;
+  --primary-accent: #18c973;
+  --primary-accent-hover: #10b981;
   --status-online: #10b981;
   --warning-amber: #f59e0b;
   --danger: #ef4444;
@@ -240,9 +240,9 @@ body {
 }
 
 .session-message-bubble.outgoing {
-  background: var(--primary-accent);
-  color: #ffffff;
-  border: none;
+  background: #145338;
+  color: #f8fafc;
+  border: 1px solid rgba(24, 201, 115, 0.35);
   border-radius: 16px 16px 4px 16px;
 }
 
@@ -276,7 +276,7 @@ body {
 }
 
 .session-composer-input:focus {
-  border-color: rgba(37, 99, 235, 0.4);
+  border-color: rgba(24, 201, 115, 0.45);
 }
 
 .session-send-button {

@@ -1,26 +1,32 @@
 package com.sekurex.app;
 
 import android.Manifest;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.View;
+import android.os.CancellationSignal;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
 
 public class MainActivity extends BridgeActivity {
     private static final int PERMISSION_REQUEST_CODE = 1001;
@@ -29,8 +35,9 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Ensure system bars stay dark and WebView content is padded cleanly below status bar & above nav bar / IME
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        // Let Capacitor 8's built-in SystemBars plugin manage system bar & IME insets.
+        // Do NOT add a second ViewCompat.setOnApplyWindowInsetsListener with ime() padding here,
+        // because that doubles the keyboard height and creates a black gap above the keyboard.
         getWindow().setStatusBarColor(Color.parseColor("#12161f"));
         getWindow().setNavigationBarColor(Color.parseColor("#12161f"));
 
@@ -40,17 +47,9 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(false);
         }
 
-        View rootView = findViewById(android.R.id.content);
-        if (rootView != null) {
-            rootView.setBackgroundColor(Color.parseColor("#0c0f14"));
-            ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, windowInsets) -> {
-                Insets barsAndIme = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
-                );
-                v.setPadding(barsAndIme.left, barsAndIme.top, barsAndIme.right, barsAndIme.bottom);
-                return WindowInsetsCompat.CONSUMED;
-            });
-            ViewCompat.requestApplyInsets(rootView);
+        // Attach native Android BiometricPrompt bridge (zero external dependencies)
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().addJavascriptInterface(new BiometricBridge(this), "SekurexBiometric");
         }
 
         requestMediaPermissionsIfNeeded();
@@ -79,6 +78,105 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    private void dispatchBiometricResult(String callbackId, boolean success, String errorMsg) {
+        runOnUiThread(() -> {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView == null) return;
+            String safeId = JSONObject.quote(callbackId == null ? "" : callbackId);
+            String safeErr = JSONObject.quote(errorMsg == null ? "" : errorMsg);
+            String js = "window.__sekurexBiometricCallback && window.__sekurexBiometricCallback("
+                + safeId + ", " + (success ? "true" : "false") + ", " + safeErr + ");";
+            webView.evaluateJavascript(js, null);
+        });
+    }
+
+    public class BiometricBridge {
+        private final Context ctx;
+
+        BiometricBridge(Context ctx) {
+            this.ctx = ctx;
+        }
+
+        @JavascriptInterface
+        public boolean isAvailable() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                return false;
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    BiometricManager bm = (BiometricManager) ctx.getSystemService(Context.BIOMETRIC_SERVICE);
+                    if (bm == null) return false;
+                    int canAuth = bm.canAuthenticate(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG
+                        | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                        | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    );
+                    return canAuth == BiometricManager.BIOMETRIC_SUCCESS;
+                } else {
+                    KeyguardManager km = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+                    return km != null && km.isDeviceSecure();
+                }
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void authenticate(String title, String subtitle, String callbackId) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                dispatchBiometricResult(callbackId, false, "Biometric unlock requires Android 9 or newer.");
+                return;
+            }
+            runOnUiThread(() -> {
+                try {
+                    Executor executor = ContextCompat.getMainExecutor(ctx);
+                    BiometricPrompt.Builder builder = new BiometricPrompt.Builder(ctx)
+                        .setTitle(title != null && !title.isEmpty() ? title : "Unlock SekureX")
+                        .setSubtitle(subtitle != null && !subtitle.isEmpty() ? subtitle : "Verify your fingerprint to continue");
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        builder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                            | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                            | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        );
+                    } else {
+                        builder.setNegativeButton(
+                            "Use Password",
+                            executor,
+                            (DialogInterface dialog, int which) -> dispatchBiometricResult(callbackId, false, "Cancelled")
+                        );
+                    }
+
+                    BiometricPrompt prompt = builder.build();
+                    CancellationSignal signal = new CancellationSignal();
+                    prompt.authenticate(
+                        signal,
+                        executor,
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                dispatchBiometricResult(callbackId, true, "");
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                dispatchBiometricResult(callbackId, false, errString != null ? errString.toString() : "Cancelled");
+                            }
+
+                            @Override
+                            public void onAuthenticationFailed() {
+                                // Prompt stays open for retry
+                            }
+                        }
+                    );
+                } catch (Exception e) {
+                    dispatchBiometricResult(callbackId, false, e.getMessage() != null ? e.getMessage() : "Biometric failed");
+                }
+            });
+        }
     }
 
     private void requestMediaPermissionsIfNeeded() {

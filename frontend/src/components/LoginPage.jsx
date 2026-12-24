@@ -11,8 +11,16 @@ import {
   ShieldCheck,
   Flame,
   Server,
-  Smartphone
+  Smartphone,
+  Fingerprint
 } from "lucide-react";
+import {
+  isBiometricAvailable,
+  hasBiometricEnabled,
+  promptBiometric,
+  readBiometricPassphrase,
+  disableBiometricForProfile
+} from "../utils/biometric";
 import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 import { gcm } from "@noble/ciphers/aes.js";
@@ -104,6 +112,7 @@ export default function LoginPage({
     if (!window.confirm(`Remove "${target?.name || profileAlias}" from this device?`)) return;
     const updated = savedProfiles.filter((p) => p.alias !== profileAlias);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    disableBiometricForProfile(profileAlias);
     setSavedProfiles(updated);
     if (selectedProfile?.alias === profileAlias || alias === profileAlias) {
       if (updated.length > 0) {
@@ -117,11 +126,7 @@ export default function LoginPage({
     }
   };
 
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setErrorMsg("");
-    setSuccessMsg("");
-
+  const unlockWithPassphrase = async (passToUse) => {
     const cleanAlias = alias.trim().replace(/^@/, "").toLowerCase();
     const prof =
       selectedProfile ||
@@ -132,7 +137,7 @@ export default function LoginPage({
       setErrorMsg("No account found on this device. Create a new one below.");
       return;
     }
-    if (!passphrase) {
+    if (!passToUse) {
       setErrorMsg("Enter your password.");
       return;
     }
@@ -146,7 +151,7 @@ export default function LoginPage({
 
       let privateKeyBytes;
       if (subtle) {
-        const aesKey = await deriveEnclaveKey(passphrase, salt);
+        const aesKey = await deriveEnclaveKey(passToUse, salt);
         const decryptedBuffer = await subtle.decrypt(
           { name: "AES-GCM", iv },
           aesKey,
@@ -155,7 +160,7 @@ export default function LoginPage({
         privateKeyBytes = new Uint8Array(decryptedBuffer);
       } else {
         const enc = new TextEncoder();
-        const aesKey = pbkdf2(nobleSha256, enc.encode(passphrase), salt, { c: 100000, dkLen: 32 });
+        const aesKey = pbkdf2(nobleSha256, enc.encode(passToUse), salt, { c: 100000, dkLen: 32 });
         privateKeyBytes = gcm(aesKey, iv).decrypt(encryptedBytes);
       }
 
@@ -188,6 +193,37 @@ export default function LoginPage({
       setIsLoading(false);
       setErrorMsg("Incorrect password. Please try again.");
     }
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setErrorMsg("");
+    setSuccessMsg("");
+    await unlockWithPassphrase(passphrase);
+  };
+
+  const activeAlias = selectedProfile?.alias || alias || "";
+  const canUseBio = isBiometricAvailable() && hasBiometricEnabled(activeAlias);
+
+  const handleFingerprintUnlock = async () => {
+    setErrorMsg("");
+    setSuccessMsg("");
+    const bioRes = await promptBiometric(
+      "Unlock SekureX",
+      `Verify fingerprint for ${selectedProfile?.name || activeAlias}`
+    );
+    if (!bioRes.success) {
+      if (bioRes.error && bioRes.error !== "Cancelled") {
+        setErrorMsg(bioRes.error);
+      }
+      return;
+    }
+    const savedPass = readBiometricPassphrase(activeAlias);
+    if (!savedPass) {
+      setErrorMsg("Fingerprint data missing. Enter your password and re-enable fingerprint in Settings.");
+      return;
+    }
+    await unlockWithPassphrase(savedPass);
   };
 
   return (
@@ -321,9 +357,35 @@ export default function LoginPage({
             disabled={isLoading}
             style={{ ...styles.primaryBtn, opacity: isLoading ? 0.7 : 1 }}
           >
-            <span>{isLoading ? "Unlocking..." : "Unlock"}</span>
+            <span>{isLoading ? "Logging in..." : "Log in"}</span>
             {!isLoading && <ArrowRight size={16} />}
           </button>
+
+          {canUseBio && (
+            <button
+              type="button"
+              onClick={handleFingerprintUnlock}
+              style={{
+                width: "100%",
+                minHeight: "46px",
+                padding: "11px 16px",
+                borderRadius: "10px",
+                border: "1px solid rgba(24, 201, 115, 0.35)",
+                background: "rgba(24, 201, 115, 0.1)",
+                color: "#18c973",
+                fontSize: "14px",
+                fontWeight: "600",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px"
+              }}
+            >
+              <Fingerprint size={18} />
+              <span>Unlock with Fingerprint</span>
+            </button>
+          )}
         </form>
         )}
 
