@@ -299,6 +299,29 @@ export default function SekurexMessenger({
     } catch {}
     return [];
   });
+  const sessionsRef = useRef(sessions);
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
+  // Match an incoming peer by 64-hex public key FIRST (fixes duplicate "extra user" threads after QR pairing!)
+  const findMatchingSession = useCallback((list, senderId, senderPubHex) => {
+    const cleanHex = (senderPubHex || "").toLowerCase().trim();
+    const cleanId = (senderId || "").trim();
+    return (list || []).find((s) => {
+      if (cleanHex) {
+        if ((s.publicKeyHex || "").toLowerCase() === cleanHex) return true;
+        if ((s.sovereignId || "").toLowerCase() === cleanHex) return true;
+        if (s.publicKeyBase64) {
+          try {
+            if (bufferToHex(base64ToBuffer(s.publicKeyBase64)).toLowerCase() === cleanHex) return true;
+          } catch {}
+        }
+      }
+      if (cleanId && (s.sovereignId === cleanId || s.id === `peer_${cleanId}`)) return true;
+      return false;
+    });
+  }, []);
 
   // Active view: "list" or "chat" (responsive)
   const [activeSessionId, setActiveSessionId] = useState(() => {
@@ -488,6 +511,7 @@ export default function SekurexMessenger({
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const localStreamRef = useRef(null);
+  const remoteStreamRef = useRef(null);
   const peerConnectionRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
 
@@ -605,7 +629,12 @@ export default function SekurexMessenger({
                   const parsed = JSON.parse(recoveredText);
                   if (parsed && typeof parsed === "object") {
                     if (parsed.callSignal) {
-                      handleIncomingCallSignal(parsed.callSignal, parsed.senderId || envelope.sender_id, parsed.senderName);
+                      handleIncomingCallSignal(
+                        parsed.callSignal,
+                        parsed.senderId || envelope.sender_id,
+                        parsed.senderName,
+                        incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null
+                      );
                       return;
                     }
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
@@ -669,12 +698,19 @@ export default function SekurexMessenger({
               }
             };
 
-            // Auto-discover contact or update existing session
-            let targetThreadId = `peer_${senderId}`;
+            // Match existing QR-paired contact synchronously by public key or sovereign ID (prevents duplicate "extra user" threads!)
+            const existingMatchWs = findMatchingSession(
+              sessionsRef.current,
+              senderId,
+              incomingSenderPublicKeyHex
+            );
+            const targetThreadId = existingMatchWs
+              ? existingMatchWs.id
+              : `peer_${incomingSenderPublicKeyHex || senderId}`;
+
             setSessions((prev) => {
-              const match = prev.find((s) => s.sovereignId === senderId || s.id === `peer_${senderId}`);
+              const match = findMatchingSession(prev, senderId, incomingSenderPublicKeyHex);
               if (match) {
-                targetThreadId = match.id;
                 return prev.map((s) =>
                   s.id === match.id
                     ? {
@@ -689,37 +725,31 @@ export default function SekurexMessenger({
                       }
                     : s
                 );
-              } else {
-                targetThreadId = `peer_${senderId}`;
-                const newPeerSession = {
-                  id: targetThreadId,
-                  name: incomingSenderName || `Peer_${senderId.slice(0, 6)}`,
-                  isGroup: false,
-                  avatarLetter: (incomingSenderName || senderId).slice(0, 1).toUpperCase() || "S",
-                  avatarBg: "#162838",
-                  sovereignId: senderId,
-                  publicKeyHex: incomingSenderPublicKeyHex || null,
-                  publicKeyBase64: incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null,
-                  isVerified: !!incomingSenderPublicKeyHex,
-                  isPinned: false,
-                  lastMessage: incomingAttachment
-                    ? (incomingAttachment.isImage ? "📷 [Encrypted Photo]" : "📎 Attachment")
-                    : recoveredText,
-                  lastTime: timeStr,
-                  unreadCount: 1,
-                  safetyNumbers: deriveSafetyNumber(
-                    currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
-                    incomingSenderPublicKeyHex || senderId
-                  ),
-                  ratchetState: {
-                    step: 1,
-                    rootKey: "0x" + Math.random().toString(16).slice(2, 10),
-                    sendingChain: "0xsend",
-                    receivingChain: "0xrecv"
-                  }
-                };
-                return [newPeerSession, ...prev];
               }
+              const newPeerId = incomingSenderPublicKeyHex || senderId;
+              const newPeerSession = {
+                id: `peer_${newPeerId}`,
+                name: incomingSenderName || `Peer_${senderId.slice(0, 6)}`,
+                isGroup: false,
+                avatarLetter: (incomingSenderName || senderId).slice(0, 1).toUpperCase() || "S",
+                avatarBg: "#162838",
+                sovereignId: newPeerId,
+                publicKeyHex: incomingSenderPublicKeyHex || null,
+                publicKeyBase64: incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null,
+                isVerified: !!incomingSenderPublicKeyHex,
+                isPinned: false,
+                lastMessage: incomingAttachment
+                  ? (incomingAttachment.isImage ? "📷 [Encrypted Photo]" : "📎 Attachment")
+                  : recoveredText,
+                lastTime: timeStr,
+                unreadCount: 1,
+                safetyNumbers: deriveSafetyNumber(
+                  currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+                  incomingSenderPublicKeyHex || senderId
+                ),
+                ratchetState: getRatchetSummary(null)
+              };
+              return [newPeerSession, ...prev];
             });
 
             // Append bubble into messagesBySession
@@ -798,7 +828,12 @@ export default function SekurexMessenger({
                   const parsed = JSON.parse(recoveredText);
                   if (parsed && typeof parsed === "object") {
                     if (parsed.callSignal) {
-                      handleIncomingCallSignal(parsed.callSignal, parsed.senderId, parsed.senderName);
+                      handleIncomingCallSignal(
+                        parsed.callSignal,
+                        parsed.senderId,
+                        parsed.senderName,
+                        incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null
+                      );
                       continue;
                     }
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
@@ -859,12 +894,19 @@ export default function SekurexMessenger({
               }
             };
 
-            // Auto-discover contact or update session
-            let targetThreadId = `peer_${senderId}`;
+            // Match existing QR-paired contact synchronously by public key or sovereign ID (prevents duplicate "extra user" threads!)
+            const existingMatchPoll = findMatchingSession(
+              sessionsRef.current,
+              senderId,
+              incomingSenderPublicKeyHex
+            );
+            const targetThreadId = existingMatchPoll
+              ? existingMatchPoll.id
+              : `peer_${incomingSenderPublicKeyHex || senderId}`;
+
             setSessions((prev) => {
-              const match = prev.find((s) => s.sovereignId === senderId || s.id === `peer_${senderId}`);
+              const match = findMatchingSession(prev, senderId, incomingSenderPublicKeyHex);
               if (match) {
-                targetThreadId = match.id;
                 return prev.map((s) =>
                   s.id === match.id
                     ? {
@@ -879,37 +921,31 @@ export default function SekurexMessenger({
                       }
                     : s
                 );
-              } else {
-                targetThreadId = `peer_${senderId}`;
-                const newPeerSession = {
-                  id: targetThreadId,
-                  name: incomingSenderName || `Peer_${senderId.slice(0, 6)}`,
-                  isGroup: false,
-                  avatarLetter: (incomingSenderName || senderId).slice(0, 1).toUpperCase() || "S",
-                  avatarBg: "#162838",
-                  sovereignId: senderId,
-                  publicKeyHex: incomingSenderPublicKeyHex || null,
-                  publicKeyBase64: incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null,
-                  isVerified: !!incomingSenderPublicKeyHex,
-                  isPinned: false,
-                  lastMessage: incomingAttachment
-                    ? (incomingAttachment.isImage ? "📷 [Encrypted Photo]" : "📎 Attachment")
-                    : recoveredText,
-                  lastTime: timeStr,
-                  unreadCount: 1,
-                  safetyNumbers: deriveSafetyNumber(
-                    currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
-                    incomingSenderPublicKeyHex || senderId
-                  ),
-                  ratchetState: {
-                    step: 1,
-                    rootKey: "0x" + Math.random().toString(16).slice(2, 10),
-                    sendingChain: "0xsend",
-                    receivingChain: "0xrecv"
-                  }
-                };
-                return [newPeerSession, ...prev];
               }
+              const newPeerId = incomingSenderPublicKeyHex || senderId;
+              const newPeerSession = {
+                id: `peer_${newPeerId}`,
+                name: incomingSenderName || `Peer_${senderId.slice(0, 6)}`,
+                isGroup: false,
+                avatarLetter: (incomingSenderName || senderId).slice(0, 1).toUpperCase() || "S",
+                avatarBg: "#162838",
+                sovereignId: newPeerId,
+                publicKeyHex: incomingSenderPublicKeyHex || null,
+                publicKeyBase64: incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null,
+                isVerified: !!incomingSenderPublicKeyHex,
+                isPinned: false,
+                lastMessage: incomingAttachment
+                  ? (incomingAttachment.isImage ? "📷 [Encrypted Photo]" : "📎 Attachment")
+                  : recoveredText,
+                lastTime: timeStr,
+                unreadCount: 1,
+                safetyNumbers: deriveSafetyNumber(
+                  currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+                  incomingSenderPublicKeyHex || senderId
+                ),
+                ratchetState: getRatchetSummary(null)
+              };
+              return [newPeerSession, ...prev];
             });
 
             // Append bubble
@@ -958,11 +994,15 @@ export default function SekurexMessenger({
     return () => clearInterval(timer);
   }, [activeCall ? true : false]);
 
-  // Connect local video camera stream to preview element
+  // Connect local & remote media streams to video/audio elements reliably
   useEffect(() => {
     if (activeCall && localStreamRef.current && localVideoRef.current) {
       localVideoRef.current.srcObject = localStreamRef.current;
       localVideoRef.current.play().catch(() => {});
+    }
+    if (activeCall && remoteStreamRef.current && remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      remoteVideoRef.current.play().catch(() => {});
     }
   }, [activeCall]);
 
@@ -1116,6 +1156,7 @@ export default function SekurexMessenger({
         text: "📞 Call Signal",
         senderId: defaultSovereignId,
         senderName: currentUser?.name || currentUser?.alias || "Peer",
+        senderPublicKeyHex: myPublicKeyHex || null,
         timestamp: new Date().toISOString(),
         ...payload
       };
@@ -1190,6 +1231,7 @@ export default function SekurexMessenger({
 
       pc.ontrack = (event) => {
         if (event.streams && event.streams[0]) {
+          remoteStreamRef.current = event.streams[0];
           if (remoteVideoRef.current) {
             remoteVideoRef.current.srcObject = event.streams[0];
             remoteVideoRef.current.play().catch(() => {});
@@ -1237,10 +1279,23 @@ export default function SekurexMessenger({
       }
 
       localStreamRef.current = stream;
+      const matchedCaller = findMatchingSession(
+        sessionsRef.current,
+        incomingCall.callerId,
+        incomingCall.callerPublicKeyHex
+      );
+      const callerPubHex =
+        incomingCall.callerPublicKeyHex ||
+        (matchedCaller?.publicKeyHex?.length === 64 ? matchedCaller.publicKeyHex : null);
+      const callerPubB64 =
+        matchedCaller?.publicKeyBase64 ||
+        (callerPubHex ? bufferToBase64(hexToBuffer(callerPubHex)) : null);
       const callerPeer = {
-        name: incomingCall.callerName || "Peer",
-        sovereignId: incomingCall.callerId,
-        avatarLetter: (incomingCall.callerName || "P")[0]?.toUpperCase()
+        name: incomingCall.callerName || matchedCaller?.name || "Peer",
+        sovereignId: matchedCaller?.sovereignId || callerPubHex || incomingCall.callerId,
+        publicKeyHex: callerPubHex,
+        publicKeyBase64: callerPubB64,
+        avatarLetter: (incomingCall.callerName || matchedCaller?.name || "P")[0]?.toUpperCase()
       };
 
       setActiveCall({
@@ -1248,8 +1303,8 @@ export default function SekurexMessenger({
         peer: callerPeer,
         duration: 0,
         isMuted: false,
-        isVideoOff: false,
-        isConnected: true
+        isVideoOff: callType === "voice",
+        isConnected: false
       });
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
@@ -1259,6 +1314,7 @@ export default function SekurexMessenger({
 
       pc.ontrack = (event) => {
         if (event.streams && event.streams[0]) {
+          remoteStreamRef.current = event.streams[0];
           if (remoteVideoRef.current) {
             remoteVideoRef.current.srcObject = event.streams[0];
             remoteVideoRef.current.play().catch(() => {});
@@ -1304,7 +1360,22 @@ export default function SekurexMessenger({
   // Decline Incoming Call
   const handleDeclineIncomingCall = () => {
     if (incomingCall) {
-      sendCallEnvelope({ callSignal: { action: "end" } }, { sovereignId: incomingCall.callerId });
+      const matchedCaller = findMatchingSession(
+        sessionsRef.current,
+        incomingCall.callerId,
+        incomingCall.callerPublicKeyHex
+      );
+      const callerPubHex =
+        incomingCall.callerPublicKeyHex ||
+        (matchedCaller?.publicKeyHex?.length === 64 ? matchedCaller.publicKeyHex : null);
+      sendCallEnvelope(
+        { callSignal: { action: "end" } },
+        {
+          sovereignId: matchedCaller?.sovereignId || callerPubHex || incomingCall.callerId,
+          publicKeyHex: callerPubHex,
+          publicKeyBase64: matchedCaller?.publicKeyBase64 || (callerPubHex ? bufferToBase64(hexToBuffer(callerPubHex)) : null)
+        }
+      );
     }
     setIncomingCall(null);
   };
@@ -1318,6 +1389,7 @@ export default function SekurexMessenger({
       localStreamRef.current.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
     }
+    remoteStreamRef.current = null;
     if (peerConnectionRef.current) {
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
@@ -1354,13 +1426,17 @@ export default function SekurexMessenger({
   };
 
   // Process Incoming Signaling Envelopes
-  const handleIncomingCallSignal = async (signal, senderId, senderName) => {
+  const handleIncomingCallSignal = async (signal, senderId, senderName, senderPublicKeyHex = null) => {
     if (!signal) return;
     try {
       if (signal.action === "offer") {
+        const matched = findMatchingSession(sessionsRef.current, senderId, senderPublicKeyHex);
         setIncomingCall({
           callerId: senderId,
-          callerName: senderName || "Peer",
+          callerName: senderName || matched?.name || "Peer",
+          callerPublicKeyHex:
+            senderPublicKeyHex ||
+            (matched?.publicKeyHex?.length === 64 ? matched.publicKeyHex : null),
           callType: signal.callType || "video",
           sdp: signal.sdp
         });
