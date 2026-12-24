@@ -41,6 +41,7 @@ export default function LoginPage({
   registeredSuccessMsg = "",
   onLoginSuccess,
   onGoToRegister,
+  onGoToRestore,
   onOpenInstallModal,
   onOpenNetworkModal,
   relayStatus
@@ -394,6 +395,14 @@ export default function LoginPage({
           <button type="button" onClick={onGoToRegister} style={styles.linkBtn}>
             Create account
           </button>
+          {onGoToRestore && (
+            <>
+              <span style={{ color: "#4b5563" }}> · </span>
+              <button type="button" onClick={onGoToRestore} style={{ ...styles.linkBtn, color: "#9ca3af", fontWeight: "500" }}>
+                Restore
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -491,21 +500,22 @@ export default function LoginPage({
 
 const styles = {
   page: {
-    minHeight: "100dvh",
+    minHeight: "100%",
     width: "100%",
     background: "#090c10",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    padding: "24px 16px",
+    padding: "20px 16px",
     position: "relative",
+    overflowY: "auto",
     fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
     color: "#f8fafc"
   },
   infoButton: {
-    position: "fixed",
-    top: "16px",
-    right: "16px",
+    position: "absolute",
+    top: "14px",
+    right: "14px",
     width: "38px",
     height: "38px",
     borderRadius: "10px",

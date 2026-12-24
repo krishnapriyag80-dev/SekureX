@@ -2,15 +2,20 @@ package com.sekurex.app;
 
 import android.Manifest;
 import android.app.KeyguardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
@@ -24,6 +29,10 @@ import com.getcapacitor.BridgeActivity;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -36,8 +45,8 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         // Let Capacitor 8's built-in SystemBars plugin manage system bar & IME insets.
-        // Do NOT add a second ViewCompat.setOnApplyWindowInsetsListener with ime() padding here,
-        // because that doubles the keyboard height and creates a black gap above the keyboard.
+        // CSS reads --safe-area-inset-top / --safe-area-inset-bottom so the header stays
+        // below the clock & battery AND there is zero double keyboard gap.
         getWindow().setStatusBarColor(Color.parseColor("#12161f"));
         getWindow().setNavigationBarColor(Color.parseColor("#12161f"));
 
@@ -47,15 +56,16 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(false);
         }
 
-        // Attach native Android BiometricPrompt bridge (zero external dependencies)
+        // Attach native bridges (BiometricPrompt + Downloads file saver, zero external deps)
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().addJavascriptInterface(new BiometricBridge(this), "SekurexBiometric");
+            WebView wv = getBridge().getWebView();
+            wv.addJavascriptInterface(new BiometricBridge(this), "SekurexBiometric");
+            wv.addJavascriptInterface(new NativeFileBridge(this), "SekurexNative");
         }
 
         requestMediaPermissionsIfNeeded();
 
-        // Route Android swipe-back gesture & back button into the web UI first
-        // (closes open drawers/modals or returns from chat to chat list before exiting app).
+        // Route Android swipe-back gesture & back button into the web UI first.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -78,6 +88,57 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    public class NativeFileBridge {
+        private final Context ctx;
+
+        NativeFileBridge(Context ctx) {
+            this.ctx = ctx;
+        }
+
+        @JavascriptInterface
+        public String saveTextFile(String filename, String mimeType, String content) {
+            try {
+                String safeName = (filename == null || filename.trim().isEmpty())
+                    ? "sekurex-backup.txt"
+                    : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+                String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                    ? "text/plain"
+                    : mimeType;
+                byte[] bytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    ContentResolver resolver = ctx.getContentResolver();
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        return "ERROR: Could not create file in Downloads.";
+                    }
+                    try (OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out == null) return "ERROR: Could not open output stream.";
+                        out.write(bytes);
+                        out.flush();
+                    }
+                    return "OK:Downloads/" + safeName;
+                } else {
+                    File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) dir = ctx.getFilesDir();
+                    if (!dir.exists()) dir.mkdirs();
+                    File file = new File(dir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(file)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    return "OK:" + file.getAbsolutePath();
+                }
+            } catch (Exception e) {
+                return "ERROR:" + (e.getMessage() != null ? e.getMessage() : "Save failed");
+            }
+        }
     }
 
     private void dispatchBiometricResult(String callbackId, boolean success, String errorMsg) {

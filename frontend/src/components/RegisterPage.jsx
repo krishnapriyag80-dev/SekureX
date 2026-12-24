@@ -33,6 +33,7 @@ import SekurexLogo from "./SekurexLogo";
 const STORAGE_KEY = "sekurex_sovereign_profiles";
 
 export default function RegisterPage({
+  initialScreen = "create",
   onRegisterSuccess,
   onGoToLogin,
   onOpenInstallModal,
@@ -40,7 +41,7 @@ export default function RegisterPage({
   relayStatus
 }) {
   // Separate clean screen states: "create" | "restore"
-  const [screen, setScreen] = useState("create");
+  const [screen, setScreen] = useState(initialScreen);
   const [restoreMethod, setRestoreMethod] = useState("backup"); // "backup" | "key"
 
   // Create account fields
@@ -664,7 +665,7 @@ export default function RegisterPage({
 
 const styles = {
   page: {
-    minHeight: "100dvh",
+    minHeight: "100%",
     width: "100%",
     background: "#090c10",
     display: "flex",
@@ -672,13 +673,14 @@ const styles = {
     justifyContent: "center",
     padding: "20px 16px",
     position: "relative",
+    overflowY: "auto",
     fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
     color: "#f8fafc"
   },
   infoButton: {
-    position: "fixed",
-    top: "16px",
-    right: "16px",
+    position: "absolute",
+    top: "14px",
+    right: "14px",
     width: "38px",
     height: "38px",
     borderRadius: "10px",

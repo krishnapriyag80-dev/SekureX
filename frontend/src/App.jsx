@@ -19,6 +19,7 @@ const RELAY_BASE_URL = getRelayBaseUrl();
 
 export default function App() {
   const [authState, setAuthState] = useState("register");
+  const [registerInitialScreen, setRegisterInitialScreen] = useState("create");
   const [registeredProfile, setRegisteredProfile] = useState(null);
   const [loginSuccessNotice, setLoginSuccessNotice] = useState("");
   const [users, setUsers] = useState({});
@@ -325,6 +326,7 @@ export default function App() {
     return (
       <>
         <RegisterPage
+          initialScreen={registerInitialScreen}
           onRegisterSuccess={handleRegisterSuccess}
           onGoToLogin={() => {
             setLoginSuccessNotice("");
@@ -357,6 +359,12 @@ export default function App() {
           onLoginSuccess={handleLoginSuccess}
           onGoToRegister={() => {
             setLoginSuccessNotice("");
+            setRegisterInitialScreen("create");
+            setAuthState("register");
+          }}
+          onGoToRestore={() => {
+            setLoginSuccessNotice("");
+            setRegisterInitialScreen("restore");
             setAuthState("register");
           }}
           onOpenInstallModal={() => setShowInstallModal(true)}

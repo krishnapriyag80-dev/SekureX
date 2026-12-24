@@ -62,6 +62,7 @@ import {
   LogOut
 } from "lucide-react";
 import { copyTextReliable } from "../utils/clipboard";
+import { saveTextFileReliable } from "../utils/fileSave";
 import { exportEncryptedBackup } from "../utils/backup";
 import {
   isBiometricAvailable,
@@ -378,6 +379,10 @@ export default function SekurexMessenger({
     } catch {}
     return null;
   });
+  const activeSessionIdRef = useRef(activeSessionId);
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
   const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
   const [isMobileScreen, setIsMobileScreen] = useState(
     typeof window !== "undefined" ? window.innerWidth <= 1024 : false
@@ -573,6 +578,16 @@ export default function SekurexMessenger({
   const [showBackupExport, setShowBackupExport] = useState(false);
   const [backupExportPassword, setBackupExportPassword] = useState("");
   const [isExportingBackup, setIsExportingBackup] = useState(false);
+  const [showRecoveryKey, setShowRecoveryKey] = useState(false);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const [profileSavedNotice, setProfileSavedNotice] = useState("");
+  const [lastBackupDate, setLastBackupDate] = useState(() => {
+    try {
+      return localStorage.getItem(`sekurex_last_backup_${defaultSovereignId}`) || "";
+    } catch {
+      return "";
+    }
+  });
   const avatarFileInputRef = useRef(null);
   const syncedAvatarRef = useRef({});
   const composerInputRef = useRef(null);
@@ -685,6 +700,7 @@ export default function SekurexMessenger({
             let incomingSenderId = envelope.sender_id || null;
             let incomingSenderName = null;
             let incomingSenderPublicKeyHex = null;
+            let incomingRemoteMsgId = null;
             let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
@@ -715,6 +731,15 @@ export default function SekurexMessenger({
                       );
                       return;
                     }
+                    if (parsed.readReceipt) {
+                      applyIncomingReceipt("read", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
+                      return;
+                    }
+                    if (parsed.deliveryReceipt) {
+                      applyIncomingReceipt("delivered_peer", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
+                      return;
+                    }
+                    if (parsed.msgId) incomingRemoteMsgId = parsed.msgId;
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
                     const claimedKeyWs = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
                     if (!decMeta.authenticated && claimedKeyWs && ratchetMapRef.current[claimedKeyWs]) {
@@ -762,6 +787,8 @@ export default function SekurexMessenger({
 
             const incomingBubble = {
               id: envelope.id || Date.now(),
+              remoteId: incomingRemoteMsgId,
+              readSent: false,
               sender: senderId,
               isOutgoing: false,
               text: recoveredText,
@@ -794,6 +821,17 @@ export default function SekurexMessenger({
             const targetThreadId = existingMatchWs
               ? existingMatchWs.id
               : `peer_${incomingSenderPublicKeyHex || senderId}`;
+            const isViewingThreadWs = isMobileScreen
+              ? (isMobileChatOpen && activeSessionIdRef.current === targetThreadId)
+              : activeSessionIdRef.current === targetThreadId;
+            if (incomingRemoteMsgId && existingMatchWs) {
+              if (isViewingThreadWs) {
+                incomingBubble.readSent = true;
+                sendSilentReceipt("read", [incomingRemoteMsgId], existingMatchWs);
+              } else {
+                sendSilentReceipt("delivery", [incomingRemoteMsgId], existingMatchWs);
+              }
+            }
 
             setSessions((prev) => {
               const match = findMatchingSession(prev, senderId, incomingSenderPublicKeyHex);
@@ -809,10 +847,10 @@ export default function SekurexMessenger({
                         publicKeyHex: s.publicKeyHex || incomingSenderPublicKeyHex || null,
                         publicKeyBase64: s.publicKeyBase64 || (incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null),
                         lastMessage: incomingAttachment
-                          ? (incomingAttachment.isImage ? "📷 [Encrypted Photo]" : "📎 Attachment")
+                          ? (incomingAttachment.isImage ? "📷 Photo" : "📎 Attachment")
                           : recoveredText,
                         lastTime: timeStr,
-                        unreadCount: activeSessionId === s.id ? 0 : (s.unreadCount || 0) + 1
+                        unreadCount: activeSessionIdRef.current === s.id ? 0 : (s.unreadCount || 0) + 1
                       }
                     : s
                 );
@@ -907,6 +945,7 @@ export default function SekurexMessenger({
             let incomingSenderId = null;
             let incomingSenderName = null;
             let incomingSenderPublicKeyHex = null;
+            let incomingRemoteMsgIdPoll = null;
             let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
@@ -937,6 +976,15 @@ export default function SekurexMessenger({
                       );
                       continue;
                     }
+                    if (parsed.readReceipt) {
+                      applyIncomingReceipt("read", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
+                      continue;
+                    }
+                    if (parsed.deliveryReceipt) {
+                      applyIncomingReceipt("delivered_peer", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
+                      continue;
+                    }
+                    if (parsed.msgId) incomingRemoteMsgIdPoll = parsed.msgId;
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
                     const claimedKeyPoll = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
                     if (!decMeta.authenticated && claimedKeyPoll && ratchetMapRef.current[claimedKeyPoll]) {
@@ -984,6 +1032,8 @@ export default function SekurexMessenger({
 
             const incomingBubble = {
               id: Date.now() + Math.random(),
+              remoteId: incomingRemoteMsgIdPoll,
+              readSent: false,
               sender: senderId,
               isOutgoing: false,
               text: recoveredText,
@@ -1013,6 +1063,14 @@ export default function SekurexMessenger({
             const targetThreadId = existingMatchPoll
               ? existingMatchPoll.id
               : `peer_${incomingSenderPublicKeyHex || senderId}`;
+            if (incomingRemoteMsgIdPoll && existingMatchPoll) {
+              if (activeSessionIdRef.current === targetThreadId) {
+                incomingBubble.readSent = true;
+                sendSilentReceipt("read", [incomingRemoteMsgIdPoll], existingMatchPoll);
+              } else {
+                sendSilentReceipt("delivery", [incomingRemoteMsgIdPoll], existingMatchPoll);
+              }
+            }
 
             setSessions((prev) => {
               const match = findMatchingSession(prev, senderId, incomingSenderPublicKeyHex);
@@ -1028,10 +1086,10 @@ export default function SekurexMessenger({
                         publicKeyHex: s.publicKeyHex || incomingSenderPublicKeyHex || null,
                         publicKeyBase64: s.publicKeyBase64 || (incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null),
                         lastMessage: incomingAttachment
-                          ? (incomingAttachment.isImage ? "📷 [Encrypted Photo]" : "📎 Attachment")
+                          ? (incomingAttachment.isImage ? "📷 Photo" : "📎 Attachment")
                           : recoveredText,
                         lastTime: timeStr,
-                        unreadCount: activeSessionId === s.id ? 0 : (s.unreadCount || 0) + 1
+                        unreadCount: activeSessionIdRef.current === s.id ? 0 : (s.unreadCount || 0) + 1
                       }
                     : s
                 );
@@ -1238,15 +1296,76 @@ export default function SekurexMessenger({
     }
   }, [currentUser, defaultSovereignId, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
 
+  // Apply incoming delivery / read receipt to matching outgoing messages
+  const applyIncomingReceipt = useCallback((nextStatus, senderId, senderPubHex, msgIds) => {
+    if (!Array.isArray(msgIds) || msgIds.length === 0) return;
+    const match = findMatchingSession(sessionsRef.current, senderId, senderPubHex);
+    if (!match) return;
+    const idSet = new Set(msgIds);
+    setMessagesBySession((prev) => {
+      const list = prev[match.id];
+      if (!list || list.length === 0) return prev;
+      let changed = false;
+      const updated = list.map((m) => {
+        if (!m.isOutgoing || !idSet.has(m.id)) return m;
+        if (m.status === "read" && nextStatus !== "read") return m;
+        if (m.status === nextStatus) return m;
+        changed = true;
+        return { ...m, status: nextStatus };
+      });
+      return changed ? { ...prev, [match.id]: updated } : prev;
+    });
+  }, [findMatchingSession]);
+
+  // Send silent encrypted delivery/read receipt back to peer (no visible bubble)
+  const sendSilentReceipt = useCallback(async (kind, msgIds, peer) => {
+    if (!peer || !Array.isArray(msgIds) || msgIds.length === 0) return;
+    try {
+      let peerPkB64 = peer.publicKeyBase64;
+      if (!peerPkB64 && peer.publicKeyHex?.length === 64) {
+        peerPkB64 = bufferToBase64(hexToBuffer(peer.publicKeyHex));
+      }
+      if (!peerPkB64) return;
+      const recipientTarget = {
+        id: peer.sovereignId || peer.id,
+        sovereignId: peer.sovereignId || peer.id,
+        publicKeyBytes: base64ToBuffer(peerPkB64)
+      };
+      const payload = {
+        type: "receipt",
+        senderId: defaultSovereignId,
+        senderPublicKeyHex: myPublicKeyHex || null,
+        timestamp: new Date().toISOString(),
+        ...(kind === "read" ? { readReceipt: { msgIds } } : { deliveryReceipt: { msgIds } })
+      };
+      const enc = await clientEncryptMessage(recipientTarget, JSON.stringify(payload));
+      const targetQueueId = enc.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
+      try {
+        const res = await relayPool.depositEnvelope(targetQueueId, enc.cipher_blob, 86400);
+        if (!res?.success) throw new Error("relayPool returned false");
+      } catch {
+        await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ queue_id: targetQueueId, cipher_blob: enc.cipher_blob, ttl: 86400 })
+        });
+      }
+    } catch {}
+  }, [defaultSovereignId, myPublicKeyHex]);
+
   const handleSaveProfile = () => {
     const trimmed = editDisplayName.trim();
     if (!trimmed || trimmed.length < 2) {
-      alert("Display name must be at least 2 characters.");
+      setProfileSavedNotice("Name must be at least 2 characters.");
       return;
     }
     onUpdateProfile?.({ name: trimmed, avatarUrl: editAvatarUrl });
     sendProfileUpdateToPeers(trimmed, editAvatarUrl);
-    setProfileEditOpen(false);
+    setProfileSavedNotice("Saved ✓");
+    setTimeout(() => {
+      setProfileSavedNotice("");
+      setProfileEditOpen(false);
+    }, 1000);
   };
 
   const handleRenameActiveContact = () => {
@@ -1272,17 +1391,11 @@ export default function SekurexMessenger({
 
   const handleCopyRecoveryKey = async () => {
     const skHex = currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : "");
-    if (!skHex) {
-      alert("Recovery key is not available right now. Log in first.");
-      return;
-    }
-    const ok = await copyTextReliable(skHex);
+    if (!skHex) return;
+    await copyTextReliable(skHex);
     markBackupAcknowledged();
-    if (ok) {
-      alert("Recovery Key copied to clipboard! Save it somewhere safe.");
-    } else {
-      alert("Could not copy automatically. Your Recovery Key:\n\n" + skHex);
-    }
+    setRecoveryCopied(true);
+    setTimeout(() => setRecoveryCopied(false), 2000);
   };
 
   const handleExportFullBackup = async () => {
@@ -1293,19 +1406,19 @@ export default function SekurexMessenger({
     setIsExportingBackup(true);
     try {
       const { filename, content, stats } = await exportEncryptedBackup(currentUser, backupExportPassword);
-      const blob = new Blob([content], { type: "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const saveRes = saveTextFileReliable(filename, "application/octet-stream", content);
+      if (!saveRes.ok) {
+        throw new Error(saveRes.error || "Could not save backup file.");
+      }
+      const dateStr = new Date().toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+      setLastBackupDate(dateStr);
+      try {
+        localStorage.setItem(`sekurex_last_backup_${defaultSovereignId}`, dateStr);
+      } catch {}
       markBackupAcknowledged();
       setBackupExportPassword("");
       setShowBackupExport(false);
-      alert(`Backup saved (${filename})!\n\nIncludes your account, ${stats.contacts} contact(s), and ${stats.threads} chat thread(s). Keep the file & password safe so you can restore everything after reinstalling.`);
+      alert(`Backup saved to ${saveRes.location}\n\nIncludes your account, ${stats.contacts} contact(s), and ${stats.threads} chat thread(s).`);
     } catch (err) {
       alert("Backup failed: " + err.message);
     } finally {
@@ -1381,18 +1494,15 @@ export default function SekurexMessenger({
       "3. Enter your display name and a new password.",
       ""
     ].join("\n");
-    try {
-      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `SekureX-Recovery-${(currentUser?.alias || "account").replace(/[^a-z0-9_-]/gi, "")}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      markBackupAcknowledged();
-    } catch {
+    const saveRes = saveTextFileReliable(
+      `SekureX-Recovery-${(currentUser?.alias || "account").replace(/[^a-z0-9_-]/gi, "")}.txt`,
+      "text/plain;charset=utf-8",
+      content
+    );
+    markBackupAcknowledged();
+    if (saveRes.ok) {
+      alert(`Recovery key saved to ${saveRes.location}`);
+    } else {
       alert("Could not save file automatically. Your Recovery Key:\n\n" + skHex);
     }
   };
@@ -1548,12 +1658,30 @@ export default function SekurexMessenger({
   };
 
   // Switch session
+  // Select Session & immediately clear unread count + send real read receipts
   const handleSelectSession = (session) => {
     setActiveSessionId(session.id);
+    activeSessionIdRef.current = session.id;
     setIsMobileChatOpen(true);
     setReplyingTo(null);
     setInChatSearchOpen(false);
     setInChatSearchQuery("");
+    setSessions((prev) =>
+      prev.map((s) => (s.id === session.id && s.unreadCount ? { ...s, unreadCount: 0 } : s))
+    );
+    const threadMsgs = messagesBySession[session.id] || [];
+    const unreadRemoteIds = threadMsgs
+      .filter((m) => !m.isOutgoing && m.remoteId && !m.readSent)
+      .map((m) => m.remoteId);
+    if (unreadRemoteIds.length > 0) {
+      setMessagesBySession((prev) => ({
+        ...prev,
+        [session.id]: (prev[session.id] || []).map((m) =>
+          !m.isOutgoing && m.remoteId && !m.readSent ? { ...m, readSent: true } : m
+        )
+      }));
+      sendSilentReceipt("read", unreadRemoteIds, session);
+    }
   };
 
   // Start chat with discovered peer
@@ -1647,7 +1775,8 @@ export default function SekurexMessenger({
       const enc = await clientEncryptMessage(recipientTarget, JSON.stringify(body));
       const targetQueueId = enc.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
       try {
-        await relayPool.depositEnvelope(targetQueueId, enc.cipher_blob, 120);
+        const res = await relayPool.depositEnvelope(targetQueueId, enc.cipher_blob, 120);
+        if (!res?.success) throw new Error("relayPool returned false");
       } catch {
         await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
           method: "POST",
@@ -1715,10 +1844,13 @@ export default function SekurexMessenger({
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
       pc.ontrack = (event) => {
-        if (event.streams && event.streams[0]) {
-          remoteStreamRef.current = event.streams[0];
+        const streamObj = (event.streams && event.streams[0])
+          ? event.streams[0]
+          : (event.track ? new MediaStream([event.track]) : null);
+        if (streamObj) {
+          remoteStreamRef.current = streamObj;
           if (remoteVideoRef.current) {
-            remoteVideoRef.current.srcObject = event.streams[0];
+            remoteVideoRef.current.srcObject = streamObj;
             remoteVideoRef.current.play().catch(() => {});
           }
           setActiveCall((prev) => (prev ? { ...prev, isConnected: true } : null));
@@ -1762,7 +1894,7 @@ export default function SekurexMessenger({
   const handleAcceptIncomingCall = async () => {
     if (!incomingCall) return;
     try {
-      const callType = incomingCall.callType || "video";
+      let callType = incomingCall.callType || "video";
       let stream = null;
       try {
         const constraints = callType === "video"
@@ -1772,6 +1904,7 @@ export default function SekurexMessenger({
       } catch (err) {
         console.warn("Camera fallback to audio on accept:", err);
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        callType = "voice";
       }
 
       localStreamRef.current = stream;
@@ -1810,10 +1943,13 @@ export default function SekurexMessenger({
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
       pc.ontrack = (event) => {
-        if (event.streams && event.streams[0]) {
-          remoteStreamRef.current = event.streams[0];
+        const streamObj = (event.streams && event.streams[0])
+          ? event.streams[0]
+          : (event.track ? new MediaStream([event.track]) : null);
+        if (streamObj) {
+          remoteStreamRef.current = streamObj;
           if (remoteVideoRef.current) {
-            remoteVideoRef.current.srcObject = event.streams[0];
+            remoteVideoRef.current.srcObject = streamObj;
             remoteVideoRef.current.play().catch(() => {});
           }
           setActiveCall((prev) => (prev ? { ...prev, isConnected: true } : null));
@@ -2166,6 +2302,7 @@ export default function SekurexMessenger({
         const avatarSig = `${currentUser?.name || ""}::${myAvatar.length}:${myAvatar.slice(-24)}`;
         const shouldAttachAvatar = myAvatar && myAvatar.length < 30000 && syncedAvatarRef.current[peerKeyHex] !== avatarSig;
         const payloadObject = {
+          msgId,
           type: payloadOverride?.attachment ? "attachment" : (payloadOverride?.voiceNote ? "voice" : "text"),
           text: textToSend,
           senderId: defaultSovereignId,
@@ -2248,7 +2385,9 @@ export default function SekurexMessenger({
               m.id === msgId
                 ? {
                     ...m,
-                    status: deliveryConfirmed ? "delivered" : "failed",
+                    status: deliveryConfirmed
+                      ? (m.status === "read" || m.status === "delivered_peer" ? m.status : "sent")
+                      : "failed",
                     meta: {
                       ...m.meta,
                       kem_ciphertext: kemCiphertextHex,
@@ -2337,7 +2476,7 @@ export default function SekurexMessenger({
           const compressedDataUrl = canvas.toDataURL("image/jpeg", 0.75);
 
           handleSendMessage({
-            text: `📷 Photo: ${file.name}`,
+            text: "",
             attachment: {
               name: file.name,
               size: Math.round(compressedDataUrl.length * 0.75),
@@ -2952,7 +3091,7 @@ export default function SekurexMessenger({
       style={{
         display: "flex",
         width: "100%",
-        height: isEmbedded ? "100%" : "100dvh",
+        height: isEmbedded ? "100%" : "100%",
         minHeight: 0,
         flex: 1,
         position: "relative",
@@ -3381,53 +3520,7 @@ export default function SekurexMessenger({
           )}
         </div>
 
-        {/* One-time dismissible Recovery Key Backup Reminder */}
-        {!backupAcked && (
-          <div
-            style={{
-              margin: "0 8px 8px 8px",
-              padding: "9px 11px",
-              borderRadius: "10px",
-              background: "rgba(245, 158, 11, 0.08)",
-              border: "1px solid rgba(245, 158, 11, 0.25)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "8px",
-              flexShrink: 0
-            }}
-          >
-            <div style={{ fontSize: "11px", color: "#fcd34d", lineHeight: 1.35, minWidth: 0 }}>
-              Back up your recovery key to restore after reinstalling.
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={handleCopyRecoveryKey}
-                style={{
-                  background: "rgba(245, 158, 11, 0.18)",
-                  border: "1px solid rgba(245, 158, 11, 0.4)",
-                  color: "#fde68a",
-                  borderRadius: "6px",
-                  padding: "4px 8px",
-                  fontSize: "11px",
-                  fontWeight: "700",
-                  cursor: "pointer"
-                }}
-              >
-                Copy
-              </button>
-              <button
-                type="button"
-                onClick={markBackupAcknowledged}
-                aria-label="Dismiss backup reminder"
-                style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", padding: "2px", display: "flex" }}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          </div>
-        )}
+        {/* Clean chat list footer — backup & recovery live inside top-right i drawer */}
       </aside>
 
       {isAppMenuOpen && (
@@ -3504,7 +3597,7 @@ export default function SekurexMessenger({
         className="session-chat-viewport"
         style={{
           flex: 1,
-          height: isEmbedded ? "100%" : "100dvh",
+          height: "100%",
           minHeight: 0,
           width: isMobileScreen ? "100%" : "auto",
           maxWidth: isMobileScreen ? "100%" : "none",
@@ -4301,8 +4394,12 @@ export default function SekurexMessenger({
                     </div>
                   )}
 
-                  {/* Plaintext Text */}
-                  {(!msg.attachment?.isImage || (msg.text && !msg.text.includes("Key Mismatch") && msg.text !== "Photo/Attachment")) && (
+                  {/* Plaintext Text (hide legacy auto-generated photo filenames below images) */}
+                  {(!msg.attachment?.isImage ||
+                    (msg.text &&
+                      !msg.text.includes("Key Mismatch") &&
+                      msg.text !== "Photo/Attachment" &&
+                      !/^📷\s*Photo:/i.test(msg.text))) && (
                     <div
                       style={{
                         fontSize: "14px",
@@ -4357,59 +4454,55 @@ export default function SekurexMessenger({
                     </div>
                   )}
 
-                  {/* Timestamp & Delivery Checkmark */}
+                  {/* Timestamp & Read Receipt Ticks */}
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "flex-end",
                       gap: "4px",
-                      marginTop: "4px"
+                      marginTop: "3px"
                     }}
                   >
-                    {msg.meta?.protocol === "X25519-DoubleRatchet-v3" && (
-                      <span
-                        title="Authenticated X25519 Double Ratchet v3"
-                        style={{
-                          fontSize: "9px",
-                          fontFamily: "'JetBrains Mono', monospace",
-                          color: "#10b981",
-                          fontWeight: "700"
-                        }}
-                      >
-                        DRv3
-                      </span>
-                    )}
-                    {!isOutgoing && msg.meta?.protocol === "X25519-Static-v2" && (
-                      <span
-                        title="Legacy unauthenticated v2 envelope"
-                        style={{
-                          fontSize: "9px",
-                          fontFamily: "'JetBrains Mono', monospace",
-                          color: "#f59e0b",
-                          fontWeight: "700"
-                        }}
-                      >
-                        v2
-                      </span>
-                    )}
                     <span
                       style={{
                         fontSize: "10px",
                         fontFamily: "'JetBrains Mono', monospace",
-                        color: isOutgoing ? "#93c5fd" : "#9ca3af"
+                        color: isOutgoing ? "#a7f3d0" : "#9ca3af"
                       }}
                     >
                       {msg.time}
                     </span>
                     {isOutgoing && (
-                      <span style={{ color: msg.status === "failed" ? "#fca5a5" : "#ffffff", display: "flex", alignItems: "center" }}>
+                      <span
+                        title={
+                          msg.status === "read"
+                            ? "Read"
+                            : msg.status === "delivered_peer" || msg.status === "delivered"
+                            ? "Delivered"
+                            : msg.status === "sent"
+                            ? "Sent"
+                            : msg.status === "failed"
+                            ? "Failed"
+                            : "Sending"
+                        }
+                        style={{
+                          color:
+                            msg.status === "failed"
+                              ? "#fca5a5"
+                              : msg.status === "read"
+                              ? "#38bdf8"
+                              : "rgba(255,255,255,0.68)",
+                          display: "flex",
+                          alignItems: "center"
+                        }}
+                      >
                         {msg.status === "sending" ? (
                           <Clock size={11} />
                         ) : msg.status === "failed" ? (
                           <AlertTriangle size={11} />
-                        ) : msg.status === "read" || msg.status === "delivered" ? (
-                          <CheckCheck size={12} />
+                        ) : msg.status === "read" || msg.status === "delivered_peer" || msg.status === "delivered" ? (
+                          <CheckCheck size={13} />
                         ) : (
                           <Check size={12} />
                         )}
@@ -5834,7 +5927,7 @@ export default function SekurexMessenger({
             overflow: "hidden"
           }}
         >
-          {/* Remote Video Stream (hidden on voice calls / until real stream arrives; transparent poster prevents Android WebView play icon) */}
+          {/* Keep remote video/audio element mounted (never display:none) so Android WebView always plays remote audio */}
           <video
             ref={remoteVideoRef}
             autoPlay
@@ -5848,12 +5941,13 @@ export default function SekurexMessenger({
               objectFit: "cover",
               background: "#070a0f",
               zIndex: 1,
-              display:
+              opacity:
                 activeCall.type === "video" &&
                 activeCall.isConnected &&
                 !!remoteStreamRef.current
-                  ? "block"
-                  : "none"
+                  ? 1
+                  : 0,
+              pointerEvents: "none"
             }}
           />
 
@@ -6556,7 +6650,7 @@ export default function SekurexMessenger({
                     onClick={handleSaveProfile}
                     style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "9px 12px", color: "#06140d", fontSize: "12.5px", fontWeight: "700", cursor: "pointer" }}
                   >
-                    Save profile
+                    {profileSavedNotice || "Save profile"}
                   </button>
                   <div style={{ fontSize: "10.5px", color: "#64748b", lineHeight: 1.4 }}>
                     Synced end-to-end encrypted to your paired friends and stored on this device.
@@ -6710,20 +6804,51 @@ export default function SekurexMessenger({
               >
                 <QrCode size={15} color="#18c973" /> My QR code & Session ID
               </button>
-              <button
-                type="button"
-                onClick={handleCopyRecoveryKey}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
-              >
-                <Copy size={15} color="#f59e0b" /> Copy recovery key (64-hex)
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadRecoveryFile}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
-              >
-                <Download size={15} color="#18c973" /> Save recovery key (.txt)
-              </button>
+              <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "12px", padding: "11px 12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <span style={{ fontSize: "12px", fontWeight: "700", color: "#f8fafc" }}>Recovery Key</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowRecoveryKey((v) => !v)}
+                      style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", fontWeight: "600", cursor: "pointer", padding: "2px 4px" }}
+                    >
+                      {showRecoveryKey ? "Hide" : "Reveal"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyRecoveryKey}
+                      style={{
+                        background: recoveryCopied ? "rgba(24,201,115,0.2)" : "rgba(255,255,255,0.07)",
+                        border: recoveryCopied ? "1px solid rgba(24,201,115,0.45)" : "1px solid rgba(255,255,255,0.12)",
+                        color: recoveryCopied ? "#18c973" : "#e2e8f0",
+                        borderRadius: "6px",
+                        padding: "3px 8px",
+                        fontSize: "11px",
+                        fontWeight: "600",
+                        cursor: "pointer"
+                      }}
+                    >
+                      {recoveryCopied ? "Copied ✓" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+                <div style={{ fontSize: "11px", fontFamily: "'JetBrains Mono', monospace", color: "#94a3b8", wordBreak: "break-all", letterSpacing: showRecoveryKey ? "0" : "1px" }}>
+                  {showRecoveryKey
+                    ? (currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : ""))
+                    : "•••• •••• •••• •••• •••• ••••"}
+                </div>
+                <div style={{ fontSize: "10.5px", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                  <span>Last chat backup: <strong style={{ color: lastBackupDate ? "#18c973" : "#94a3b8" }}>{lastBackupDate || "Never"}</strong></span>
+                  <button
+                    type="button"
+                    onClick={handleDownloadRecoveryFile}
+                    style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "10.5px", fontWeight: "600", cursor: "pointer", padding: 0 }}
+                  >
+                    Save .txt
+                  </button>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => { setShowRightInfoDrawer(false); setShowRecoveryModal(true); }}
