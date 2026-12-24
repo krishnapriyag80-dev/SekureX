@@ -477,6 +477,7 @@ export default function SekurexMessenger({
   const audioStreamRef = useRef(null);
   const currentAudioRef = useRef(null);
   const [playingAudioId, setPlayingAudioId] = useState(null);
+  const [selectedMsgId, setSelectedMsgId] = useState(null);
 
   // Privacy & Security Vault Modal State
   const [showPrivacyVault, setShowPrivacyVault] = useState(false);
@@ -2622,10 +2623,10 @@ export default function SekurexMessenger({
                 <Users size={20} color="#3b82f6" />
               </div>
               <div style={{ fontSize: "14px", fontWeight: "700", color: "#f8fafc", marginBottom: "4px" }}>
-                Private Secure Enclave
+                No conversations yet
               </div>
               <p style={{ fontSize: "12px", lineHeight: "1.5", color: "#94a3b8", marginBottom: "16px", maxWidth: "260px", margin: "0 auto 16px auto" }}>
-                Zero public directories. Connect privately with friends via their Sovereign ID, Username, or QR Code.
+                Add a friend using their Session ID or scan their QR code to start chatting.
               </p>
               <div style={{ display: "flex", gap: "8px", justifyContent: "center" }}>
                 <button
@@ -3152,14 +3153,16 @@ export default function SekurexMessenger({
               <Video size={18} />
             </button>
 
-            {/* In-Chat Search Toggle */}
-            <button
-              onClick={() => setInChatSearchOpen(!inChatSearchOpen)}
-              title="Search in conversation"
-              style={{ background: "transparent", border: "none", color: inChatSearchOpen ? "#3b82f6" : "#94a3b8", cursor: "pointer", padding: "6px" }}
-            >
-              <Search size={18} />
-            </button>
+            {/* In-Chat Search Toggle (desktop only; available in info drawer on mobile) */}
+            {!isMobileScreen && (
+              <button
+                onClick={() => setInChatSearchOpen(!inChatSearchOpen)}
+                title="Search in conversation"
+                style={{ background: "transparent", border: "none", color: inChatSearchOpen ? "#3b82f6" : "#94a3b8", cursor: "pointer", padding: "6px" }}
+              >
+                <Search size={18} />
+              </button>
+            )}
 
             {/* Right-Top Privacy & Info Sidebar Trigger */}
             <button
@@ -3192,18 +3195,19 @@ export default function SekurexMessenger({
                   background: "rgba(255, 255, 255, 0.04)",
                   border: "1px solid rgba(255, 255, 255, 0.1)",
                   borderRadius: "10px",
-                  padding: "5px 10px",
+                  padding: isMobileScreen ? "5px 7px" : "5px 10px",
                   fontSize: "11.5px",
                   color: activeTimerMode === "burn_after_reading" ? "#f43f5e" : "#94a3b8",
                   cursor: "pointer"
                 }}
               >
-                {activeTimerMode === "burn_after_reading" ? <Flame size={13} color="#f43f5e" /> : <Clock size={13} />}
-                {activeTimerMode === "burn_after_reading"
-                  ? "Burn-After-Reading"
-                  : activeTimerMode === "off"
-                  ? "Timer: Off"
-                  : `Timer: ${activeTimerMode}`}
+                {activeTimerMode === "burn_after_reading" ? <Flame size={14} color="#f43f5e" /> : <Clock size={14} />}
+                {!isMobileScreen &&
+                  (activeTimerMode === "burn_after_reading"
+                    ? "Burn-After-Reading"
+                    : activeTimerMode === "off"
+                    ? "Timer: Off"
+                    : `Timer: ${activeTimerMode}`)}
               </button>
 
               {isTimerDropdownOpen && (
@@ -3293,17 +3297,19 @@ export default function SekurexMessenger({
               )}
             </div>
 
-            {/* Ratchet Inspector Quick Button */}
-            <button
-              onClick={() => setShowRatchetModal(true)}
-              title="Double Ratchet State"
-              style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", padding: "6px" }}
-            >
-              <Key size={18} />
-            </button>
+            {/* Ratchet Inspector Quick Button (desktop; in info drawer on mobile) */}
+            {!isMobileScreen && (
+              <button
+                onClick={() => setShowRatchetModal(true)}
+                title="Double Ratchet State"
+                style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", padding: "6px" }}
+              >
+                <Key size={18} />
+              </button>
+            )}
 
-            {/* Clear Chat History Button */}
-            {activeSession && (
+            {/* Clear Chat History Button (desktop; in info drawer on mobile) */}
+            {!isMobileScreen && activeSession && (
               <button
                 onClick={() => {
                   if (window.confirm(`Clear chat history with ${activeSession.name}?`)) {
@@ -3439,17 +3445,20 @@ export default function SekurexMessenger({
                   position: "relative"
                 }}
               >
-                {/* Message Bubble */}
+                {/* Message Bubble (tap to toggle quick reactions/actions) */}
                 <div
                   className={`session-message-bubble${isOutgoing ? " outgoing" : " incoming"}`}
+                  onClick={() => setSelectedMsgId((prev) => (prev === msg.id ? null : msg.id))}
                   style={{
-                    maxWidth: isMobileScreen ? "88%" : "72%",
+                    maxWidth: isMobileScreen ? "82%" : "68%",
+                    width: msg.attachment?.isImage ? "fit-content" : undefined,
                     background: isOutgoing ? "#2563eb" : "#1f2735",
                     border: isOutgoing ? "none" : "1px solid rgba(255, 255, 255, 0.06)",
                     borderRadius: isOutgoing ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
-                    padding: "10px 14px",
-                    boxShadow: "0 4px 14px rgba(0, 0, 0, 0.3)",
-                    position: "relative"
+                    padding: msg.attachment?.isImage ? "6px 6px 8px 6px" : "9px 13px",
+                    boxShadow: "0 4px 14px rgba(0, 0, 0, 0.25)",
+                    position: "relative",
+                    cursor: "pointer"
                   }}
                 >
                   {/* Quoted Reply Preview */}
@@ -3499,19 +3508,23 @@ export default function SekurexMessenger({
                   {/* Image Attachment Preview */}
                   {msg.attachment?.isImage && (
                     <div
-                      style={{ marginBottom: "8px", cursor: "pointer" }}
-                      onClick={() => setPreviewImage(msg.attachment.url)}
+                      style={{ marginBottom: "6px", cursor: "pointer", maxWidth: "240px" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPreviewImage(msg.attachment.url);
+                      }}
                       title="Click to view full image"
                     >
                       <img
                         src={msg.attachment.url}
                         alt="attachment"
                         style={{
-                          maxWidth: "100%",
-                          maxHeight: "220px",
-                          borderRadius: "10px",
-                          display: "block",
-                          transition: "transform 0.15s ease"
+                          width: "100%",
+                          maxWidth: "240px",
+                          maxHeight: "280px",
+                          objectFit: "cover",
+                          borderRadius: "11px",
+                          display: "block"
                         }}
                       />
                     </div>
@@ -3790,7 +3803,8 @@ export default function SekurexMessenger({
                   )}
                 </div>
 
-                {/* Floating Quick Action Bar on Hover */}
+                {/* Floating Quick Action Bar (shown only when message is tapped/selected) */}
+                {selectedMsgId === msg.id && (
                 <div
                   className="msg-actions"
                   style={{
@@ -3798,10 +3812,11 @@ export default function SekurexMessenger({
                     alignItems: "center",
                     gap: "4px",
                     background: "#0c1522",
-                    border: "1px solid rgba(255, 255, 255, 0.1)",
-                    borderRadius: "8px",
-                    padding: "2px 6px",
-                    marginTop: "4px"
+                    border: "1px solid rgba(255, 255, 255, 0.12)",
+                    borderRadius: "10px",
+                    padding: "4px 8px",
+                    marginTop: "4px",
+                    boxShadow: "0 6px 18px rgba(0, 0, 0, 0.4)"
                   }}
                 >
                   {/* Reaction Buttons */}
@@ -3846,13 +3861,17 @@ export default function SekurexMessenger({
 
                   {/* Delete Button */}
                   <button
-                    onClick={() => handleDeleteMessage(msg.id)}
+                    onClick={() => {
+                      setSelectedMsgId(null);
+                      handleDeleteMessage(msg.id);
+                    }}
                     title="Delete message"
                     style={{ background: "transparent", border: "none", color: "#f43f5e", cursor: "pointer", padding: "2px" }}
                   >
                     <Trash2 size={13} />
                   </button>
                 </div>
+                )}
               </div>
             );
           })
@@ -4611,7 +4630,7 @@ export default function SekurexMessenger({
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <QrCode size={20} color="#3b82f6" />
                 <h3 style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff" }}>
-                  Sovereign QR Pair
+                  QR Code
                 </h3>
               </div>
               <button
@@ -4638,7 +4657,7 @@ export default function SekurexMessenger({
                   cursor: "pointer"
                 }}
               >
-                My Sovereign QR
+                My QR Code
               </button>
               <button
                 onClick={() => setQrModalTab("camera_scan")}
@@ -5159,19 +5178,26 @@ export default function SekurexMessenger({
             overflow: "hidden"
           }}
         >
-          {/* Remote Video Stream (Fullscreen) */}
+          {/* Remote Video Stream (hidden on voice calls / until real stream arrives; transparent poster prevents Android WebView play icon) */}
           <video
             ref={remoteVideoRef}
             autoPlay
             playsInline
+            poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
             style={{
               position: "absolute",
               inset: 0,
               width: "100%",
               height: "100%",
               objectFit: "cover",
+              background: "#070a0f",
               zIndex: 1,
-              display: activeCall.isConnected && !activeCall.isVideoOff ? "block" : "none"
+              display:
+                activeCall.type === "video" &&
+                activeCall.isConnected &&
+                !!remoteStreamRef.current
+                  ? "block"
+                  : "none"
             }}
           />
 
@@ -5197,10 +5223,13 @@ export default function SekurexMessenger({
                 autoPlay
                 playsInline
                 muted
+                poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
                 style={{
                   width: "100%",
                   height: "100%",
                   objectFit: "cover",
+                  background: "#0b0e14",
+                  display: activeCall.isVideoOff ? "none" : "block",
                   transform: "scaleX(-1)"
                 }}
               />
@@ -5730,6 +5759,33 @@ export default function SekurexMessenger({
                       style={{ flex: 1, background: "rgba(255, 255, 255, 0.05)", border: "1px solid rgba(255, 255, 255, 0.1)", borderRadius: "8px", padding: "7px 10px", color: "#e2e8f0", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
                     >
                       Ratchet info
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRightInfoDrawer(false);
+                        setInChatSearchOpen(true);
+                      }}
+                      style={{ flex: 1, background: "rgba(255, 255, 255, 0.04)", border: "1px solid rgba(255, 255, 255, 0.08)", borderRadius: "8px", padding: "6px 10px", color: "#cbd5e1", fontSize: "11.5px", fontWeight: "500", cursor: "pointer" }}
+                    >
+                      Search chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.confirm(`Clear chat history with ${activeSession.name}?`)) {
+                          setMessagesBySession((prev) => ({
+                            ...prev,
+                            [activeSession.id]: []
+                          }));
+                          setShowRightInfoDrawer(false);
+                        }
+                      }}
+                      style={{ flex: 1, background: "rgba(244, 63, 94, 0.08)", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "8px", padding: "6px 10px", color: "#fda4af", fontSize: "11.5px", fontWeight: "500", cursor: "pointer" }}
+                    >
+                      Clear chat
                     </button>
                   </div>
                 </div>
