@@ -171,6 +171,7 @@ export default function LoginPage({
         role: prof.role || "Member",
         wallet: prof.wallet,
         avatar: prof.avatar || (prof.name || "S")[0].toUpperCase(),
+        avatarUrl: prof.avatarUrl || "",
         publicKeyBytes,
         privateKeyBytes: privateKeyBytes.subarray(0, 32),
         publicKeyHex: pubHex,
@@ -237,7 +238,17 @@ export default function LoginPage({
                     color: active ? "#f8fafc" : "#8b949e"
                   }}
                 >
-                  <span style={styles.avatarDot}>{(p.name || p.alias || "S")[0].toUpperCase()}</span>
+                  <span style={styles.avatarDot}>
+                    {p.avatarUrl ? (
+                      <img
+                        src={p.avatarUrl}
+                        alt={p.name || p.alias}
+                        style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%" }}
+                      />
+                    ) : (
+                      (p.name || p.alias || "S")[0].toUpperCase()
+                    )}
+                  </span>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {p.name || p.alias}
                   </span>
@@ -532,14 +543,17 @@ const styles = {
   },
   input: {
     width: "100%",
-    padding: "11px 14px",
+    minHeight: "46px",
+    padding: "12px 14px",
     background: "#090c10",
     border: "1px solid rgba(255, 255, 255, 0.12)",
     borderRadius: "10px",
     color: "#f8fafc",
-    fontSize: "14px",
+    fontSize: "16px",
     outline: "none",
-    boxSizing: "border-box"
+    boxSizing: "border-box",
+    WebkitAppearance: "none",
+    touchAction: "manipulation"
   },
   eyeBtn: {
     position: "absolute",

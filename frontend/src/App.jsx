@@ -108,6 +108,47 @@ export default function App() {
     setAuthState("login");
   };
 
+  // Persist Display Name & Profile Picture edits locally
+  const handleUpdateProfile = ({ name, avatarUrl }) => {
+    setCurrentUser((prev) => {
+      if (!prev) return prev;
+      const cleanName = (name ?? prev.name ?? "").trim() || prev.name;
+      const nextAvatarUrl = avatarUrl !== undefined ? avatarUrl : (prev.avatarUrl || "");
+      const updated = {
+        ...prev,
+        name: cleanName,
+        avatarUrl: nextAvatarUrl,
+        avatar: cleanName ? cleanName[0].toUpperCase() : prev.avatar
+      };
+      try {
+        const stored = localStorage.getItem("sekurex_sovereign_profiles");
+        if (stored) {
+          const profiles = JSON.parse(stored);
+          const nextProfiles = profiles.map((p) => {
+            const matches =
+              (p.sovereignId && p.sovereignId === prev.sovereignId) ||
+              (p.id && p.id === prev.id) ||
+              (p.alias && prev.alias && p.alias.toLowerCase() === prev.alias.toLowerCase());
+            if (!matches) return p;
+            return {
+              ...p,
+              name: cleanName,
+              avatarUrl: nextAvatarUrl,
+              avatar: cleanName ? cleanName[0].toUpperCase() : p.avatar
+            };
+          });
+          localStorage.setItem("sekurex_sovereign_profiles", JSON.stringify(nextProfiles));
+          const updatedMatch = nextProfiles.find(
+            (p) => (p.sovereignId && p.sovereignId === prev.sovereignId) || (p.id && p.id === prev.id)
+          );
+          if (updatedMatch) setRegisteredProfile(updatedMatch);
+        }
+      } catch {}
+      setUsers((uPrev) => ({ ...uPrev, [updated.id]: updated }));
+      return updated;
+    });
+  };
+
   // Initialize and subscribe to Blockchain Service (KeyRegistry.sol)
   useEffect(() => {
     blockchainService.init();
@@ -345,6 +386,7 @@ export default function App() {
           relayStatus={relayStatus}
           blockchainStatus={blockchainStatus}
           onLockEnclave={handleLockEnclave}
+          onUpdateProfile={handleUpdateProfile}
           handleRegisterKeyOnChain={handleRegisterKeyOnChain}
           handleGenerateNewIdentity={handleGenerateNewIdentity}
           isRegisteringKey={isRegisteringKey}

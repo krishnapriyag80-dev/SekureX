@@ -35,6 +35,8 @@ import {
   PhoneOff,
   Video,
   VideoOff,
+  SwitchCamera,
+  Pencil,
   Smile,
   Reply,
   Trash2,
@@ -157,6 +159,7 @@ export default function SekurexMessenger({
   relayStatus,
   blockchainStatus,
   onLockEnclave,
+  onUpdateProfile,
   handleRegisterKeyOnChain,
   handleGenerateNewIdentity,
   isRegisteringKey,
@@ -172,6 +175,34 @@ export default function SekurexMessenger({
   const myPublicKeyHex = currentUser?.publicKeyHex || (currentUser?.publicKeyBytes
     ? bufferToHex(currentUser.publicKeyBytes)
     : "");
+  const qrPayloadValue = myPublicKeyHex
+    ? `sekurex:${myPublicKeyHex}${currentUser?.name ? `?name=${encodeURIComponent(currentUser.name)}` : ""}`
+    : defaultSovereignId;
+  const isPlaceholderPeerName = (n) =>
+    !n || /^(Friend|Peer)_[0-9a-f]{4,10}$/i.test(String(n).trim());
+  const formatCallDuration = (sec) => {
+    const total = Math.max(0, Number(sec) || 0);
+    const mins = Math.floor(total / 60);
+    const rem = total % 60;
+    return `${mins}:${rem.toString().padStart(2, "0")}`;
+  };
+  const parsePeerQrPayload = (rawInput) => {
+    const trimmed = (rawInput || "").trim();
+    if (!trimmed) return { key: "", name: "" };
+    const withoutScheme = trimmed.replace(/^sekurex:/i, "");
+    const qIdx = withoutScheme.indexOf("?");
+    let keyPart = qIdx >= 0 ? withoutScheme.slice(0, qIdx).trim() : withoutScheme.trim();
+    let namePart = "";
+    if (qIdx >= 0) {
+      try {
+        const params = new URLSearchParams(withoutScheme.slice(qIdx + 1));
+        namePart = (params.get("name") || "").trim();
+      } catch {}
+    }
+    const hexMatch = keyPart.match(/[a-f0-9]{64}/i);
+    if (hexMatch) keyPart = hexMatch[0];
+    return { key: keyPart, name: namePart };
+  };
   const myQueueId = currentUser?.queueId || (currentUser?.publicKeyBytes
     ? deriveQueueId(currentUser.publicKeyBytes)
     : (currentUser?.publicKeyHex ? deriveQueueId(currentUser.publicKeyHex) : deriveQueueId(defaultSovereignId)));
@@ -509,6 +540,13 @@ export default function SekurexMessenger({
   const [inspectingMessage, setInspectingMessage] = useState(null);
   const [activeCall, setActiveCall] = useState(null); // null | { type: "voice" | "video", peer: activeSession, duration: 0, isMuted: false, isVideoOff: false, isConnected: false }
   const [incomingCall, setIncomingCall] = useState(null); // null | { callerId, callerName, callType, sdp }
+  const [cameraFacing, setCameraFacing] = useState("user"); // "user" | "environment"
+  const [isFlippingCamera, setIsFlippingCamera] = useState(false);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [editDisplayName, setEditDisplayName] = useState(currentUser?.name || "");
+  const [editAvatarUrl, setEditAvatarUrl] = useState(currentUser?.avatarUrl || "");
+  const avatarFileInputRef = useRef(null);
+  const composerInputRef = useRef(null);
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const localStreamRef = useRef(null);
@@ -716,6 +754,10 @@ export default function SekurexMessenger({
                   s.id === match.id
                     ? {
                         ...s,
+                        name: incomingSenderName && isPlaceholderPeerName(s.name) ? incomingSenderName : s.name,
+                        avatarLetter: incomingSenderName && isPlaceholderPeerName(s.name)
+                          ? incomingSenderName.slice(0, 1).toUpperCase()
+                          : s.avatarLetter,
                         publicKeyHex: s.publicKeyHex || incomingSenderPublicKeyHex || null,
                         publicKeyBase64: s.publicKeyBase64 || (incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null),
                         lastMessage: incomingAttachment
@@ -912,6 +954,10 @@ export default function SekurexMessenger({
                   s.id === match.id
                     ? {
                         ...s,
+                        name: incomingSenderName && isPlaceholderPeerName(s.name) ? incomingSenderName : s.name,
+                        avatarLetter: incomingSenderName && isPlaceholderPeerName(s.name)
+                          ? incomingSenderName.slice(0, 1).toUpperCase()
+                          : s.avatarLetter,
                         publicKeyHex: s.publicKeyHex || incomingSenderPublicKeyHex || null,
                         publicKeyBase64: s.publicKeyBase64 || (incomingSenderPublicKeyHex ? bufferToBase64(hexToBuffer(incomingSenderPublicKeyHex)) : null),
                         lastMessage: incomingAttachment
@@ -994,6 +1040,54 @@ export default function SekurexMessenger({
     }
     return () => clearInterval(timer);
   }, [activeCall ? true : false]);
+
+  // Auto-grow chat composer textarea up to 120px
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [inputText, activeSessionId]);
+
+  // Keep profile edit fields synced with currentUser
+  useEffect(() => {
+    setEditDisplayName(currentUser?.name || "");
+    setEditAvatarUrl(currentUser?.avatarUrl || "");
+  }, [currentUser?.name, currentUser?.avatarUrl]);
+
+  const handleAvatarFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        setEditAvatarUrl(canvas.toDataURL("image/jpeg", 0.82));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleSaveProfile = () => {
+    const trimmed = editDisplayName.trim();
+    if (!trimmed || trimmed.length < 2) {
+      alert("Display name must be at least 2 characters.");
+      return;
+    }
+    onUpdateProfile?.({ name: trimmed, avatarUrl: editAvatarUrl });
+    setProfileEditOpen(false);
+  };
 
   // Connect local & remote media streams ONLY when stream/state changes (fixes 1-second video blinking!)
   const callIsConnected = !!activeCall?.isConnected;
@@ -1311,6 +1405,7 @@ export default function SekurexMessenger({
 
       localStreamRef.current = stream;
       pendingCandidatesRef.current = [];
+      setCameraFacing("user");
 
       const currentPeer = { ...activeSession };
       setActiveCall({
@@ -1407,6 +1502,7 @@ export default function SekurexMessenger({
         avatarLetter: (incomingCall.callerName || matchedCaller?.name || "P")[0]?.toUpperCase()
       };
 
+      setCameraFacing("user");
       setActiveCall({
         type: callType,
         peer: callerPeer,
@@ -1542,6 +1638,59 @@ export default function SekurexMessenger({
         track.enabled = !willTurnOff;
       });
       setActiveCall((prev) => (prev ? { ...prev, isVideoOff: willTurnOff } : null));
+    }
+  };
+
+  // Switch between Front and Back Camera during video call
+  const handleFlipCamera = async () => {
+    if (!localStreamRef.current || isFlippingCamera) return;
+    setIsFlippingCamera(true);
+    const nextFacing = cameraFacing === "user" ? "environment" : "user";
+    try {
+      let newCamStream;
+      try {
+        newCamStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: nextFacing } },
+          audio: false
+        });
+      } catch {
+        newCamStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: nextFacing } },
+          audio: false
+        });
+      }
+      const newVideoTrack = newCamStream.getVideoTracks()[0];
+      if (!newVideoTrack) {
+        setIsFlippingCamera(false);
+        return;
+      }
+      newVideoTrack.enabled = !activeCall?.isVideoOff;
+
+      // Replace outgoing video track inside live RTCPeerConnection
+      if (peerConnectionRef.current) {
+        const videoSender = peerConnectionRef.current
+          .getSenders()
+          .find((s) => s.track && s.track.kind === "video");
+        if (videoSender) {
+          await videoSender.replaceTrack(newVideoTrack);
+        }
+      }
+
+      // Stop old video tracks and swap track inside localStreamRef
+      const oldAudioTracks = localStreamRef.current.getAudioTracks();
+      localStreamRef.current.getVideoTracks().forEach((t) => t.stop());
+      const updatedStream = new MediaStream([newVideoTrack, ...oldAudioTracks]);
+      localStreamRef.current = updatedStream;
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = updatedStream;
+        localVideoRef.current.play().catch(() => {});
+      }
+      setCameraFacing(nextFacing);
+    } catch (err) {
+      console.warn("Flip camera error:", err);
+      alert("Could not switch camera on this device.");
+    } finally {
+      setIsFlippingCamera(false);
     }
   };
 
@@ -2160,16 +2309,18 @@ export default function SekurexMessenger({
     setCameraActive(false);
   }, []);
 
-  // Shared out-of-band pairing helper (64-hex Curve25519 key or Base64 key)
+  // Shared out-of-band pairing helper (64-hex Curve25519 key, sekurex:<key>?name=<name>, or Base64 key)
   const pairPeerSession = useCallback(async (rawInput, optionalName = "") => {
-    const cleanKey = (rawInput || "").replace(/^sekurex:/i, "").trim();
+    const parsedQr = parsePeerQrPayload(rawInput);
+    const cleanKey = parsedQr.key;
     if (!cleanKey) {
       return { ok: false, error: "Please enter or scan a 64-character Session ID." };
     }
 
     let peerPkBase64 = null;
     let peerHex = null;
-    let peerName = (optionalName || "").trim();
+    const explicitName = (optionalName || "").trim();
+    let peerName = explicitName || parsedQr.name || "";
 
     if (cleanKey.length === 64 && /^[0-9a-fA-F]+$/.test(cleanKey)) {
       peerHex = cleanKey.toLowerCase();
@@ -2223,9 +2374,14 @@ export default function SekurexMessenger({
     setSessions((prev) => {
       const existing = prev.find((s) => s.sovereignId === sovereignKey || s.id === newSession.id);
       if (existing) {
+        const candidateName = explicitName || parsedQr.name;
+        const resolvedName = candidateName
+          ? (explicitName || isPlaceholderPeerName(existing.name) ? candidateName : existing.name)
+          : existing.name;
         const updated = {
           ...existing,
-          name: optionalName.trim() ? optionalName.trim() : existing.name,
+          name: resolvedName,
+          avatarLetter: resolvedName.charAt(0).toUpperCase(),
           publicKeyBase64: peerPkBase64,
           publicKeyHex: sovereignKey,
           isVerified: true
@@ -2237,7 +2393,7 @@ export default function SekurexMessenger({
     setActiveSessionId(newSession.id);
     setIsMobileChatOpen(true);
     return { ok: true, session: newSession };
-  }, []);
+  }, [currentUser]);
 
   const startCameraScan = useCallback(async () => {
     setQrScanError("");
@@ -2289,20 +2445,18 @@ export default function SekurexMessenger({
           });
           if (code && code.data) {
             const raw = code.data.trim();
-            let matchId = raw;
-            const hexMatch = raw.match(/[a-f0-9]{64}/i);
-            const urlMatch = raw.match(/sek[a-f0-9]{8,64}/i);
-            if (hexMatch) {
-              matchId = hexMatch[0];
-            } else if (urlMatch) {
-              matchId = urlMatch[0];
-            }
+            const parsedQr = parsePeerQrPayload(raw);
+            const matchId = parsedQr.key || raw;
             setNewPeerId(matchId);
-            setQrScanSuccess(`Scanned Public Key: ${matchId.slice(0, 16)}...`);
+            setQrScanSuccess(
+              parsedQr.name
+                ? `Scanned ${parsedQr.name}`
+                : `Scanned Public Key: ${matchId.slice(0, 16)}...`
+            );
             try { navigator.vibrate?.(100); } catch {}
             stopCameraScan();
             if (matchId.length === 64 && /^[0-9a-fA-F]+$/.test(matchId)) {
-              pairPeerSession(matchId).then((res) => {
+              pairPeerSession(raw).then((res) => {
                 if (res.ok) {
                   setShowQrPairModal(false);
                   setNewPeerId("");
@@ -2352,11 +2506,11 @@ export default function SekurexMessenger({
         const code = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
         if (code && code.data) {
           const raw = code.data.trim();
-          const hexMatch = raw.match(/[a-f0-9]{64}/i);
-          const matchId = hexMatch ? hexMatch[0] : raw;
+          const parsedQr = parsePeerQrPayload(raw);
+          const matchId = parsedQr.key || raw;
           setNewPeerId(matchId);
-          setQrScanSuccess(`Scanned QR: ${matchId.slice(0, 16)}...`);
-          const res = await pairPeerSession(matchId);
+          setQrScanSuccess(parsedQr.name ? `Scanned ${parsedQr.name}` : `Scanned QR: ${matchId.slice(0, 16)}...`);
+          const res = await pairPeerSession(raw);
           if (res.ok) {
             stopCameraScan();
             setShowQrPairModal(false);
@@ -2931,10 +3085,24 @@ export default function SekurexMessenger({
             onClick={(event) => event.stopPropagation()}
           >
             <div className="session-menu-profile">
-              <div className="session-menu-avatar">{currentUser?.alias ? currentUser.alias.slice(0, 2).toUpperCase() : "ME"}</div>
+              <div className="session-menu-avatar" style={{ overflow: "hidden" }}>
+                {currentUser?.avatarUrl ? (
+                  <img
+                    src={currentUser.avatarUrl}
+                    alt={currentUser?.name || "Profile"}
+                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                  />
+                ) : currentUser?.name ? (
+                  currentUser.name.slice(0, 2).toUpperCase()
+                ) : currentUser?.alias ? (
+                  currentUser.alias.slice(0, 2).toUpperCase()
+                ) : (
+                  "ME"
+                )}
+              </div>
               <div className="session-menu-user">
                 <strong>{currentUser?.name || currentUser?.alias || "Your profile"}</strong>
-                <span>@{currentUser?.alias || "sovereign"} · End-to-end identity</span>
+                <span>End-to-end encrypted account</span>
               </div>
               <button
                 type="button"
@@ -3050,7 +3218,7 @@ export default function SekurexMessenger({
                   boxShadow: "0 4px 14px rgba(0, 0, 0, 0.3)"
                 }}
               >
-                <SovereignQRCode value={myPublicKeyHex || defaultSovereignId} size={160} />
+                <SovereignQRCode value={qrPayloadValue} size={160} />
               </div>
 
               <div
@@ -3234,8 +3402,8 @@ export default function SekurexMessenger({
               <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff", lineHeight: "1.2", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {activeSession.name}
               </div>
-              <div style={{ fontSize: "10.5px", fontFamily: "'JetBrains Mono', monospace", color: "#3b82f6", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {activeSession.sovereignId}
+              <div style={{ fontSize: "10.5px", color: "#18c973", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {isMobileScreen ? "Encrypted" : "End-to-end encrypted"}
               </div>
             </div>
           </div>
@@ -4094,29 +4262,46 @@ export default function SekurexMessenger({
               <Paperclip size={isMobileScreen ? 18 : 20} />
             </button>
 
-            {/* Input field */}
+            {/* Auto-growing flexible composer input */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 handleSendMessage();
               }}
-              style={{ flex: 1, display: "flex", alignItems: "center" }}
+              style={{ flex: 1, display: "flex", alignItems: "flex-end" }}
             >
-              <input
+              <textarea
+                ref={composerInputRef}
                 className="session-composer-input"
-                type="text"
+                rows={1}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                placeholder={isMobileScreen ? "Type encrypted message..." : "Write an end-to-end encrypted message..."}
+                onKeyDown={(e) => {
+                  if (!isMobileScreen && e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }
+                }}
+                onFocus={() => {
+                  setTimeout(() => {
+                    chatScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+                  }, 250);
+                }}
+                placeholder={isMobileScreen ? "Message" : "Write a message..."}
                 style={{
                   width: "100%",
                   background: "#181e29",
                   border: "1px solid rgba(255, 255, 255, 0.08)",
-                  borderRadius: "9999px",
-                  padding: isMobileScreen ? "9px 14px" : "12px 18px",
-                  fontSize: isMobileScreen ? "13px" : "14px",
+                  borderRadius: "22px",
+                  padding: isMobileScreen ? "10px 14px" : "11px 16px",
+                  fontSize: "16px",
+                  lineHeight: "1.4",
                   color: "#ffffff",
-                  outline: "none"
+                  outline: "none",
+                  resize: "none",
+                  minHeight: "42px",
+                  maxHeight: "120px",
+                  overflowY: "auto"
                 }}
               />
             </form>
@@ -4787,7 +4972,7 @@ export default function SekurexMessenger({
             {qrModalTab === "my_qr" ? (
               <div>
                 <div style={{ display: "flex", justifyContent: "center", marginBottom: "16px" }}>
-                  <SovereignQRCode value={currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : defaultSovereignId)} size={180} />
+                  <SovereignQRCode value={qrPayloadValue} size={180} />
                 </div>
                 <div style={{ background: "rgba(37, 99, 235, 0.05)", padding: "10px", borderRadius: "10px", marginBottom: "16px" }}>
                   <div style={{ fontSize: "11px", color: "#64748b" }}>YOUR 32-BYTE PUBLIC KEY (CURVE25519)</div>
@@ -5337,7 +5522,7 @@ export default function SekurexMessenger({
                   objectFit: "cover",
                   background: "#0b0e14",
                   display: activeCall.isVideoOff ? "none" : "block",
-                  transform: "scaleX(-1)"
+                  transform: cameraFacing === "user" ? "scaleX(-1)" : "none"
                 }}
               />
               {activeCall.isVideoOff && (
@@ -5387,7 +5572,7 @@ export default function SekurexMessenger({
                 {activeCall.statusNote
                   ? activeCall.statusNote
                   : activeCall.isConnected
-                  ? `Connected: 0:${activeCall.duration.toString().padStart(2, "0")}`
+                  ? `Connected: ${formatCallDuration(activeCall.duration)}`
                   : "Calling & Ringing..."}
               </div>
             </div>
@@ -5448,6 +5633,32 @@ export default function SekurexMessenger({
             >
               <PhoneOff size={26} />
             </button>
+
+            {/* Flip Camera (Front ↔ Back) */}
+            {activeCall.type === "video" && (
+              <button
+                type="button"
+                onClick={handleFlipCamera}
+                disabled={isFlippingCamera}
+                title={cameraFacing === "user" ? "Switch to Back Camera" : "Switch to Front Camera"}
+                aria-label="Switch camera"
+                style={{
+                  width: "50px",
+                  height: "50px",
+                  borderRadius: "50%",
+                  background: "#1e293b",
+                  border: "none",
+                  color: "#ffffff",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  opacity: isFlippingCamera ? 0.6 : 1
+                }}
+              >
+                <SwitchCamera size={22} />
+              </button>
+            )}
 
             {/* Toggle Video */}
             {activeCall.type === "video" && (
@@ -5813,10 +6024,38 @@ export default function SekurexMessenger({
             {/* Header */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "12px", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <SekurexLogo size={28} />
+                <div
+                  style={{
+                    width: "34px",
+                    height: "34px",
+                    borderRadius: "50%",
+                    background: "rgba(24, 201, 115, 0.16)",
+                    border: "1px solid rgba(24, 201, 115, 0.35)",
+                    color: "#18c973",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "14px",
+                    fontWeight: "700",
+                    overflow: "hidden",
+                    flexShrink: 0
+                  }}
+                >
+                  {currentUser?.avatarUrl ? (
+                    <img
+                      src={currentUser.avatarUrl}
+                      alt={currentUser?.name || "Profile"}
+                      style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                    />
+                  ) : (
+                    (currentUser?.name || "S")[0].toUpperCase()
+                  )}
+                </div>
                 <div>
-                  <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f8fafc" }}>Privacy & Info</div>
-                  <div style={{ fontSize: "11px", color: "#8b949e" }}>{currentUser?.name || "Account"}</div>
+                  <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f8fafc" }}>
+                    {currentUser?.name || "Account"}
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#8b949e" }}>Privacy & Info</div>
                 </div>
               </div>
               <button
@@ -5826,6 +6065,113 @@ export default function SekurexMessenger({
               >
                 <X size={18} />
               </button>
+            </div>
+
+            {/* Profile Edit Card (Display Name + Profile Picture) */}
+            <div style={{ background: "#090c10", border: "1px solid rgba(255, 255, 255, 0.08)", borderRadius: "12px", padding: "12px 14px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: profileEditOpen ? "10px" : 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: "700", color: "#f8fafc" }}>
+                  <Pencil size={13} color="#18c973" />
+                  <span>My Profile</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditDisplayName(currentUser?.name || "");
+                    setEditAvatarUrl(currentUser?.avatarUrl || "");
+                    setProfileEditOpen((v) => !v);
+                  }}
+                  style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "12px", fontWeight: "600", cursor: "pointer", padding: "2px 4px" }}
+                >
+                  {profileEditOpen ? "Cancel" : "Edit"}
+                </button>
+              </div>
+              {profileEditOpen && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                    <div
+                      style={{
+                        width: "52px",
+                        height: "52px",
+                        borderRadius: "50%",
+                        background: "#162838",
+                        border: "1px solid rgba(255, 255, 255, 0.14)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "20px",
+                        fontWeight: "700",
+                        color: "#ffffff",
+                        overflow: "hidden",
+                        flexShrink: 0
+                      }}
+                    >
+                      {editAvatarUrl ? (
+                        <img
+                          src={editAvatarUrl}
+                          alt="Avatar preview"
+                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        />
+                      ) : (
+                        (editDisplayName || currentUser?.name || "S")[0].toUpperCase()
+                      )}
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", flex: 1 }}>
+                      <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleAvatarFileChange}
+                        style={{ display: "none" }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => avatarFileInputRef.current?.click()}
+                        style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", padding: "6px 10px", color: "#e2e8f0", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                      >
+                        Choose photo
+                      </button>
+                      {editAvatarUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setEditAvatarUrl("")}
+                          style={{ background: "transparent", border: "none", color: "#fda4af", fontSize: "11px", cursor: "pointer", textAlign: "left", padding: "0 2px" }}
+                        >
+                          Remove photo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    placeholder="Display name"
+                    style={{
+                      width: "100%",
+                      minHeight: "42px",
+                      padding: "9px 12px",
+                      background: "#11161d",
+                      border: "1px solid rgba(255,255,255,0.12)",
+                      borderRadius: "8px",
+                      color: "#f8fafc",
+                      fontSize: "16px",
+                      outline: "none",
+                      boxSizing: "border-box"
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveProfile}
+                    style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "9px 12px", color: "#06140d", fontSize: "12.5px", fontWeight: "700", cursor: "pointer" }}
+                  >
+                    Save profile
+                  </button>
+                  <div style={{ fontSize: "10.5px", color: "#64748b", lineHeight: 1.4 }}>
+                    Stored privately on this device. Your updated display name is shared inside your QR code and messages.
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Active Chat Security Card */}

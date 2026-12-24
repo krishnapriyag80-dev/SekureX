@@ -360,9 +360,20 @@ export default function RegisterPage({
         </form>
 
         <div style={styles.footerRow}>
-          <span style={{ color: "#8b949e" }}>Already have an account?</span>{" "}
+          <span style={{ color: "#8b949e" }}>Have you already got an account?</span>{" "}
           <button type="button" onClick={onGoToLogin} style={styles.linkBtn}>
             Unlock
+          </button>
+          <span style={{ color: "#4b5563" }}> · </span>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("restore");
+              setErrorMsg("");
+            }}
+            style={styles.linkBtn}
+          >
+            Restore
           </button>
         </div>
       </div>
@@ -525,14 +536,17 @@ const styles = {
   },
   input: {
     width: "100%",
-    padding: "11px 14px",
+    minHeight: "46px",
+    padding: "12px 14px",
     background: "#090c10",
     border: "1px solid rgba(255, 255, 255, 0.12)",
     borderRadius: "10px",
     color: "#f8fafc",
-    fontSize: "14px",
+    fontSize: "16px",
     outline: "none",
-    boxSizing: "border-box"
+    boxSizing: "border-box",
+    WebkitAppearance: "none",
+    touchAction: "manipulation"
   },
   eyeBtn: {
     position: "absolute",

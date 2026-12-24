@@ -248,11 +248,11 @@ body {
 
 /* Composer Dock */
 .session-composer {
-  padding: 12px 20px;
+  padding: 10px 16px;
   background: var(--bg-sidebar);
   border-top: 1px solid var(--border-subtle);
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 10px;
   flex-shrink: 0;
 }
@@ -260,12 +260,19 @@ body {
 .session-composer-input {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 20px;
+  border-radius: 22px;
   padding: 10px 16px;
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: 16px;
+  line-height: 1.4;
   outline: none;
   width: 100%;
+  resize: none;
+  max-height: 120px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  touch-action: manipulation;
+  -webkit-appearance: none;
 }
 
 .session-composer-input:focus {
