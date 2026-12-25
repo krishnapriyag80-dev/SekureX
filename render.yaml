@@ -1,3 +1,7 @@
+# Primary cloud blind relay blueprint.
+# Active live deployments:
+#   - Relay #1 (Primary, Singapore): https://sekurex.onrender.com
+#   - Relay #2 (Backup, separate region): https://sekurex-relay-2.onrender.com
 services:
   - type: web
     name: sekurex-relay

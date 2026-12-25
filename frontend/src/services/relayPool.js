@@ -1,11 +1,11 @@
 /**
  * relayPool.js - Sekurex Relay Pool Manager
  * Supports a configurable list of independent blind relay nodes with automatic
- * failover, optional dual-deposit redundancy, and resilient WebSocket streams.
+ * failover, optional dual-deposit redundancy, parallel burn-on-fetch polling,
+ * and concurrent WebSocket streams across all configured relays.
  *
- * Note: By default only the primary cloud relay is configured; add additional
- * node URLs via VITE_RELAY_POOL (comma-separated) or the Network Switcher UI
- * to enable multi-node redundancy.
+ * Default pool: Primary (Singapore) + Backup (Relay #2, separate region).
+ * Override via VITE_RELAY_POOL (comma-separated) or the Network Switcher UI.
  */
 
 const ENV_POOL =
@@ -16,11 +16,26 @@ const ENV_POOL =
     : [];
 
 export const DEFAULT_RELAY_POOL =
-  ENV_POOL.length > 0 ? ENV_POOL : ["https://sekurex.onrender.com"];
+  ENV_POOL.length > 0
+    ? ENV_POOL
+    : [
+        "https://sekurex.onrender.com",
+        "https://sekurex-relay-2.onrender.com",
+      ];
 
 const POOL_STORAGE_KEY = "sekurex_relay_pool_nodes";
-// Generous timeout to tolerate free-tier Render cold starts (~30-50s spin-up).
-const FAILOVER_TIMEOUT_MS = 45000;
+// Per-node timeout for send failover (tolerates cold starts while failing over promptly).
+const FAILOVER_TIMEOUT_MS = 20000;
+// Faster parallel timeout for multi-relay fetch/presence/count checks.
+const PARALLEL_QUERY_TIMEOUT_MS = 12000;
+const PRESENCE_TIMEOUT_MS = 8000;
+
+export function getWsUrlForNode(nodeUrl, queueId) {
+  const clean = nodeUrl.replace(/\/+$/, "");
+  const protocol = clean.startsWith("https://") ? "wss:" : "ws:";
+  const cleanHost = clean.replace(/^https?:\/\//, "");
+  return `${protocol}//${cleanHost}/ws/queue/${queueId}`;
+}
 
 export class RelayPoolManager {
   constructor(defaultNodes = DEFAULT_RELAY_POOL) {
@@ -39,10 +54,18 @@ export class RelayPoolManager {
         if (stored) {
           const parsed = JSON.parse(stored);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const cleaned = parsed.map((n) => n.replace(/\/+$/, ""));
+            const cleaned = parsed
+              .map((n) => String(n).trim().replace(/\/+$/, ""))
+              .filter(Boolean);
             const hasLegacyPlaceholder = cleaned.some((n) => n.includes("sekurex.net"));
             if (!hasLegacyPlaceholder) {
-              return cleaned;
+              // Merge in any newly added default relay nodes so upgrading clients keep custom nodes
+              // AND automatically receive Relay #2 for failover.
+              const merged = [...cleaned];
+              for (const def of fallbackNodes) {
+                if (!merged.includes(def)) merged.push(def);
+              }
+              return merged;
             }
           }
         }
@@ -149,6 +172,7 @@ export class RelayPoolManager {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), FAILOVER_TIMEOUT_MS);
 
+        const start = performance.now();
         const res = await fetch(`${node}/api/v2/blind/deposit`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -161,8 +185,10 @@ export class RelayPoolManager {
         });
 
         clearTimeout(timeout);
+        const latency = Math.round(performance.now() - start);
 
         if (res.ok) {
+          this.nodeHealth.set(node, { online: true, latency, lastCheck: Date.now() });
           const data = await res.json();
           return {
             success: true,
@@ -171,8 +197,10 @@ export class RelayPoolManager {
             data,
           };
         }
+        this.nodeHealth.set(node, { online: false, latency, lastCheck: Date.now(), error: `HTTP ${res.status}` });
         lastError = new Error(`HTTP ${res.status} from ${node}`);
       } catch (err) {
+        this.nodeHealth.set(node, { online: false, latency: 9999, lastCheck: Date.now(), error: err.message });
         lastError = err;
         console.warn(`[RelayPool] Node ${node} failed or timed out (${FAILOVER_TIMEOUT_MS}ms): ${err.message}. Failing over...`);
       }
@@ -219,41 +247,149 @@ export class RelayPoolManager {
   }
 
   /**
-   * Fetches envelopes from the blind queue with automatic failover across pool nodes.
-   * Atomically burns envelopes on the responding node.
+   * Fetches & atomically burns envelopes from ALL pool nodes in parallel.
+   * Because each blind relay keeps its own ephemeral queue, querying every
+   * node guarantees messages deposited during a failover are always delivered.
    */
   async fetchEnvelopes(queueId) {
     const candidateNodes = this.getPrioritizedNodes();
+    if (candidateNodes.length === 0) {
+      return { success: false, nodes: [], envelopes: [], count: 0, error: "No relay nodes configured" };
+    }
+
     let lastError = null;
-
-    for (const node of candidateNodes) {
-      try {
+    const results = await Promise.allSettled(
+      candidateNodes.map(async (node) => {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), FAILOVER_TIMEOUT_MS);
-
-        const res = await fetch(`${node}/api/v2/blind/fetch/${queueId}`, {
-          method: "GET",
-          signal: controller.signal,
-        });
-
-        clearTimeout(timeout);
-
-        if (res.ok) {
-          const data = await res.json();
-          return {
-            success: true,
-            node,
-            envelopes: data.envelopes || [],
-            count: data.count || 0,
-          };
+        const timeout = setTimeout(() => controller.abort(), PARALLEL_QUERY_TIMEOUT_MS);
+        const start = performance.now();
+        try {
+          const res = await fetch(`${node}/api/v2/blind/fetch/${queueId}`, {
+            method: "GET",
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          const latency = Math.round(performance.now() - start);
+          if (res.ok) {
+            this.nodeHealth.set(node, { online: true, latency, lastCheck: Date.now() });
+            const data = await res.json();
+            return { ok: true, node, envelopes: data.envelopes || [] };
+          }
+          this.nodeHealth.set(node, { online: false, latency, lastCheck: Date.now(), error: `HTTP ${res.status}` });
+          return { ok: false, node, error: `HTTP ${res.status}` };
+        } catch (err) {
+          clearTimeout(timeout);
+          this.nodeHealth.set(node, { online: false, latency: 9999, lastCheck: Date.now(), error: err.message });
+          return { ok: false, node, error: err.message };
         }
-        lastError = new Error(`HTTP ${res.status}`);
-      } catch (err) {
-        lastError = err;
+      })
+    );
+
+    const respondingNodes = [];
+    const mergedEnvelopes = [];
+    for (const r of results) {
+      if (r.status === "fulfilled" && r.value.ok) {
+        respondingNodes.push(r.value.node);
+        for (const env of r.value.envelopes) {
+          mergedEnvelopes.push({ ...env, _relayNode: r.value.node });
+        }
+      } else if (r.status === "fulfilled" && r.value.error) {
+        lastError = new Error(r.value.error);
+      } else if (r.status === "rejected") {
+        lastError = r.reason;
       }
     }
 
-    return { success: false, envelopes: [], count: 0, error: lastError?.message };
+    return {
+      success: respondingNodes.length > 0,
+      node: respondingNodes[0] || null,
+      nodes: respondingNodes,
+      envelopes: mergedEnvelopes,
+      count: mergedEnvelopes.length,
+      error: respondingNodes.length > 0 ? undefined : lastError?.message,
+    };
+  }
+
+  /**
+   * Checks whether a blind queue has an active WebSocket listener on ANY relay.
+   * Returns true (online on >=1 relay), false (reachable & offline), or null (no relay reachable).
+   */
+  async checkPeerOnline(queueId, nodesOverride = null) {
+    const candidateNodes = Array.isArray(nodesOverride) && nodesOverride.length > 0
+      ? nodesOverride
+      : this.getPrioritizedNodes();
+    if (candidateNodes.length === 0) return null;
+
+    const results = await Promise.allSettled(
+      candidateNodes.map(async (node) => {
+        const clean = node.replace(/\/+$/, "");
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), PRESENCE_TIMEOUT_MS);
+        try {
+          const res = await fetch(`${clean}/api/v2/blind/online/${queueId}`, {
+            method: "GET",
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          if (!res.ok) return { ok: false, online: false };
+          const data = await res.json();
+          return { ok: true, online: Boolean(data.online) };
+        } catch {
+          clearTimeout(timeout);
+          return { ok: false, online: false };
+        }
+      })
+    );
+
+    let anyReachable = false;
+    for (const r of results) {
+      if (r.status === "fulfilled" && r.value.ok) {
+        anyReachable = true;
+        if (r.value.online) return true;
+      }
+    }
+    return anyReachable ? false : null;
+  }
+
+  /**
+   * Sums queued encrypted envelope counts across ALL pool relays.
+   */
+  async getQueueCount(queueId, nodesOverride = null) {
+    const candidateNodes = Array.isArray(nodesOverride) && nodesOverride.length > 0
+      ? nodesOverride
+      : this.getPrioritizedNodes();
+    if (candidateNodes.length === 0) return null;
+
+    const results = await Promise.allSettled(
+      candidateNodes.map(async (node) => {
+        const clean = node.replace(/\/+$/, "");
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), PRESENCE_TIMEOUT_MS);
+        try {
+          const res = await fetch(`${clean}/api/v2/blind/count/${queueId}`, {
+            method: "GET",
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          if (!res.ok) return null;
+          const data = await res.json();
+          return Number(data.count || 0);
+        } catch {
+          clearTimeout(timeout);
+          return null;
+        }
+      })
+    );
+
+    let anyReachable = false;
+    let total = 0;
+    for (const r of results) {
+      if (r.status === "fulfilled" && typeof r.value === "number") {
+        anyReachable = true;
+        total += r.value;
+      }
+    }
+    return anyReachable ? total : null;
   }
 
   /**
@@ -282,9 +418,7 @@ export class RelayPoolManager {
     if (candidateNodes.length === 0) return;
 
     const targetNode = candidateNodes[nodeIndex % candidateNodes.length];
-    const wsProto = targetNode.startsWith("https://") ? "wss:" : "ws:";
-    const cleanHost = targetNode.replace(/^https?:\/\//, "");
-    const wsUrl = `${wsProto}//${cleanHost}/ws/queue/${queueId}`;
+    const wsUrl = getWsUrlForNode(targetNode, queueId);
 
     try {
       if (this.activeWs) {

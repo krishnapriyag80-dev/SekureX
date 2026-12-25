@@ -94,7 +94,7 @@ import {
   encryptRatchetMapAtRest,
   decryptRatchetMapAtRest
 } from "../crypto/doubleRatchet";
-import { relayPool } from "../services/relayPool";
+import { relayPool, getWsUrlForNode } from "../services/relayPool";
 import TrustInspectorModal from "./TrustInspectorModal";
 import GuardianRecoveryModal from "./GuardianRecoveryModal";
 import SekurexLogo from "./SekurexLogo";
@@ -103,11 +103,28 @@ import KeyRegistryView from "./KeyRegistryView";
 import AuditTrailView from "./AuditTrailView";
 import TelemetryView from "./TelemetryView";
 import { blockchainService } from "../services/blockchainService";
-import { getRelayBaseUrl, getRelayWsUrl } from "../services/relayConfig";
+import { getNetworkMode, getRelayBaseUrl } from "../services/relayConfig";
 import QRCodeLib from "qrcode";
 import { isAppAlreadyInstalled } from "../services/platform";
 
 const getBaseUrl = () => getRelayBaseUrl();
+const getActiveRelayNodes = () => {
+  const mode = getNetworkMode();
+  if (mode === "hotspot" || mode === "custom") {
+    return [getBaseUrl()];
+  }
+  const nodes = relayPool.getNodes();
+  return nodes.length > 0 ? nodes : [getBaseUrl()];
+};
+const getEnvelopeFingerprint = (env, relayNode = "") => {
+  if (env && typeof env.cipher_blob === "string" && env.cipher_blob.length > 0) {
+    return `blob:${env.cipher_blob.length}:${env.cipher_blob.slice(0, 48)}:${env.cipher_blob.slice(-48)}`;
+  }
+  if (env && env.id != null) {
+    return `id:${relayNode}:${env.id}`;
+  }
+  return null;
+};
 
 // Professional High-Contrast Black & White Sovereign QR Code Generator
 function SovereignQRCode({ value, size = 180 }) {
@@ -644,6 +661,7 @@ export default function SekurexMessenger({
   const [selectedGroupMembers, setSelectedGroupMembers] = useState([]);
   const [cameraActive, setCameraActive] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
+  const [networkVersion, setNetworkVersion] = useState(0);
   const [meshTelemetry, setMeshTelemetry] = useState(null);
   const [networkPeers, setNetworkPeers] = useState([]);
   const [isLoadingPeers, setIsLoadingPeers] = useState(false);
@@ -657,8 +675,13 @@ export default function SekurexMessenger({
       e.preventDefault();
       setDeferredInstallPrompt(e);
     };
+    const handleNetworkChange = () => setNetworkVersion((v) => v + 1);
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
-    return () => window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+    window.addEventListener("sekurex-network-change", handleNetworkChange);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+      window.removeEventListener("sekurex-network-change", handleNetworkChange);
+    };
   }, []);
   const [replayDetectedCount, setReplayDetectedCount] = useState(0);
   const processedEnvelopesRef = useRef(new Set());
@@ -678,7 +701,7 @@ export default function SekurexMessenger({
     fetchNetworkPeers();
   }, [defaultSovereignId]);
 
-  // Live blind online/offline presence check for active chat (zero identity, zero IP)
+  // Live blind online/offline presence check across ALL active relays (zero identity, zero IP)
   const checkPeerOnline = useCallback(async (peer) => {
     if (!peer || peer.isGroup) return null;
     try {
@@ -688,14 +711,11 @@ export default function SekurexMessenger({
       }
       if (!peerPkB64) return null;
       const qid = deriveQueueId(base64ToBuffer(peerPkB64));
-      const res = await fetch(`${getBaseUrl()}/api/v2/blind/online/${qid}`);
-      if (!res.ok) return null;
-      const data = await res.json();
-      return Boolean(data.online);
+      return await relayPool.checkPeerOnline(qid, getActiveRelayNodes());
     } catch {
       return null;
     }
-  }, []);
+  }, [networkVersion]);
 
   useEffect(() => {
     if (!activeSession || activeSession.isGroup) {
@@ -715,38 +735,48 @@ export default function SekurexMessenger({
     };
   }, [activeSession?.id, activeSession?.publicKeyHex, activeSession?.publicKeyBase64, activeSession?.isGroup, checkPeerOnline]);
 
-  // Register blind queue ID with native Android background notification poller
+  // Register blind queue ID & active relay pool with native Android background notification poller
   useEffect(() => {
     try {
       if (myQueueId && window.SekurexNative?.setBlindQueueId) {
-        window.SekurexNative.setBlindQueueId(myQueueId, getBaseUrl());
+        window.SekurexNative.setBlindQueueId(myQueueId, getActiveRelayNodes().join(","));
       }
     } catch {}
-  }, [myQueueId]);
+  }, [myQueueId, networkVersion]);
 
   // Keep receipt helpers in live refs so WebSocket/polling closures never go stale
   const applyIncomingReceiptRef = useRef(null);
   const sendSilentReceiptRef = useRef(null);
 
-  // Live Dual-Relay Real-Time WebSocket Stream (< 50ms Delivery) with Auto-Reconnect
+  // Live Multi-Relay Concurrent WebSocket Streams (< 50ms Delivery) with Independent Auto-Reconnect
   useEffect(() => {
-    let ws;
-    let heartbeatTimer;
-    let reconnectTimer;
+    const activeNodes = getActiveRelayNodes();
+    const sockets = new Map();
+    const heartbeatTimers = new Map();
+    const reconnectTimers = new Map();
+    const connectedNodes = new Set();
     let unmounted = false;
 
-    const connectWs = () => {
+    const updateWsStatus = () => {
+      if (!unmounted) setWsConnected(connectedNodes.size > 0);
+    };
+
+    const connectNodeWs = (nodeUrl) => {
       if (unmounted || !myQueueId) return;
       try {
-        const wsUrl = getRelayWsUrl(myQueueId);
-        ws = new WebSocket(wsUrl);
+        const wsUrl = getWsUrlForNode(nodeUrl, myQueueId);
+        const ws = new WebSocket(wsUrl);
+        sockets.set(nodeUrl, ws);
 
         ws.onopen = () => {
-          setWsConnected(true);
-          clearInterval(heartbeatTimer);
-          heartbeatTimer = setInterval(() => {
+          connectedNodes.add(nodeUrl);
+          updateWsStatus();
+          const prevHb = heartbeatTimers.get(nodeUrl);
+          if (prevHb) clearInterval(prevHb);
+          const hb = setInterval(() => {
             if (ws.readyState === WebSocket.OPEN) ws.send("ping");
           }, 15000);
+          heartbeatTimers.set(nodeUrl, hb);
         };
 
       ws.onmessage = async (event) => {
@@ -754,19 +784,20 @@ export default function SekurexMessenger({
           const data = JSON.parse(event.data);
           if (data.type === "incoming_envelope" && (data.cipher_blob || data.message)) {
             const envelope = data.message || {
-              id: Date.now(),
+              id: Date.now() + Math.random(),
               cipher_blob: data.cipher_blob,
               created_at: data.created_at || Math.floor(Date.now() / 1000)
             };
 
-            // Anti-Replay Protection (Sliding Window Check)
-            if (envelope.id && processedEnvelopesRef.current.has(envelope.id)) {
-              console.warn("🛡️ THREAT RADAR: Replay attack detected and blocked for envelope ID:", envelope.id);
+            // Anti-Replay Protection (content-addressed fingerprint so independent relay IDs never collide)
+            const envKey = getEnvelopeFingerprint(envelope, nodeUrl);
+            if (envKey && processedEnvelopesRef.current.has(envKey)) {
+              console.warn("🛡️ THREAT RADAR: Replay attack detected and blocked for envelope:", envKey.slice(0, 24));
               setReplayDetectedCount((c) => c + 1);
               return;
             }
-            if (envelope.id) {
-              processedEnvelopesRef.current.add(envelope.id);
+            if (envKey) {
+              processedEnvelopesRef.current.add(envKey);
               if (processedEnvelopesRef.current.size > 2000) {
                 const first = processedEnvelopesRef.current.values().next().value;
                 processedEnvelopesRef.current.delete(first);
@@ -889,7 +920,7 @@ export default function SekurexMessenger({
             const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
             const incomingBubble = {
-              id: envelope.id || Date.now(),
+              id: Date.now() + Math.random(),
               remoteId: incomingRemoteMsgId,
               readSent: false,
               sender: senderId,
@@ -1017,48 +1048,87 @@ export default function SekurexMessenger({
       };
 
         ws.onclose = () => {
-          setWsConnected(false);
-          clearInterval(heartbeatTimer);
+          connectedNodes.delete(nodeUrl);
+          updateWsStatus();
+          const prevHb = heartbeatTimers.get(nodeUrl);
+          if (prevHb) clearInterval(prevHb);
           if (!unmounted) {
-            reconnectTimer = setTimeout(connectWs, 3000);
+            const rt = setTimeout(() => connectNodeWs(nodeUrl), 3000);
+            reconnectTimers.set(nodeUrl, rt);
           }
         };
-        ws.onerror = () => setWsConnected(false);
+        ws.onerror = () => {
+          connectedNodes.delete(nodeUrl);
+          updateWsStatus();
+        };
       } catch {
-        setWsConnected(false);
+        connectedNodes.delete(nodeUrl);
+        updateWsStatus();
         if (!unmounted) {
-          reconnectTimer = setTimeout(connectWs, 3000);
+          const rt = setTimeout(() => connectNodeWs(nodeUrl), 3000);
+          reconnectTimers.set(nodeUrl, rt);
         }
       }
     };
 
-    connectWs();
+    for (const nodeUrl of activeNodes) {
+      connectNodeWs(nodeUrl);
+    }
 
-    // Fetch live dual-relay mesh status
-    fetch(`${getBaseUrl()}/api/relay/status`)
-      .then((r) => r.json())
-      .then(setMeshTelemetry)
-      .catch(() => {});
+    // Fetch live relay status from first reachable node
+    (async () => {
+      for (const nodeUrl of activeNodes) {
+        try {
+          const r = await fetch(`${nodeUrl}/api/relay/status`);
+          if (r.ok) {
+            const data = await r.json();
+            if (!unmounted) setMeshTelemetry(data);
+            return;
+          }
+        } catch {}
+      }
+    })();
 
     return () => {
       unmounted = true;
-      clearInterval(heartbeatTimer);
-      clearTimeout(reconnectTimer);
-      if (ws) ws.close();
+      for (const hb of heartbeatTimers.values()) clearInterval(hb);
+      for (const rt of reconnectTimers.values()) clearTimeout(rt);
+      for (const ws of sockets.values()) {
+        try { ws.close(); } catch {}
+      }
     };
-  }, [myQueueId]);
+  }, [myQueueId, networkVersion]);
 
-  // Fallback HTTP polling for blind queue offline messages (burn-on-fetch)
+  // Fallback HTTP polling for blind queue offline messages across ALL active relays (burn-on-fetch)
   useEffect(() => {
     if (!myQueueId || !currentUser) return;
     const pollTimer = setInterval(async () => {
       try {
-        const res = await fetch(`${getBaseUrl()}/api/v2/blind/fetch/${myQueueId}`);
-        if (!res.ok) return;
-        const fetchResult = await res.json();
-        const envelopes = fetchResult.envelopes || [];
+        const mode = getNetworkMode();
+        let envelopes = [];
+        if (mode === "hotspot" || mode === "custom") {
+          const res = await fetch(`${getBaseUrl()}/api/v2/blind/fetch/${myQueueId}`);
+          if (!res.ok) return;
+          const fetchResult = await res.json();
+          envelopes = fetchResult.envelopes || [];
+        } else {
+          const fetchResult = await relayPool.fetchEnvelopes(myQueueId);
+          if (!fetchResult.success) return;
+          envelopes = fetchResult.envelopes || [];
+        }
         if (envelopes && envelopes.length > 0) {
           for (const env of envelopes) {
+            const envKeyPoll = getEnvelopeFingerprint(env, env._relayNode || "");
+            if (envKeyPoll && processedEnvelopesRef.current.has(envKeyPoll)) {
+              continue;
+            }
+            if (envKeyPoll) {
+              processedEnvelopesRef.current.add(envKeyPoll);
+              if (processedEnvelopesRef.current.size > 2000) {
+                const first = processedEnvelopesRef.current.values().next().value;
+                processedEnvelopesRef.current.delete(first);
+              }
+            }
             let recoveredText = "🔐 [Encrypted Payload]";
             let incomingAttachment = null;
             let incomingVoiceNote = null;
@@ -1298,7 +1368,7 @@ export default function SekurexMessenger({
     }, 3000);
 
     return () => clearInterval(pollTimer);
-  }, [myQueueId, currentUser, activeSessionId]);
+  }, [myQueueId, currentUser, activeSessionId, networkVersion]);
 
   // Auto-scroll chat to bottom
   useEffect(() => {

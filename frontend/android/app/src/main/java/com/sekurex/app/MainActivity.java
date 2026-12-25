@@ -54,6 +54,7 @@ public class MainActivity extends BridgeActivity {
     private static final String PREFS_NAME = "sekurex_native_prefs";
     private static final String KEY_QUEUE_ID = "blind_queue_id";
     private static final String KEY_RELAY_URL = "relay_base_url";
+    private static final String DEFAULT_RELAY_URLS = "https://sekurex.onrender.com,https://sekurex-relay-2.onrender.com";
     private static final String NOTIF_CHANNEL_ID = "sekurex_messages";
     private static final int NOTIF_ID = 4201;
     private static final long POLL_INTERVAL_MS = 25000L;
@@ -162,39 +163,59 @@ public class MainActivity extends BridgeActivity {
     private void checkBlindQueueCountInBackground() {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String qid = prefs.getString(KEY_QUEUE_ID, "");
-        String relay = prefs.getString(KEY_RELAY_URL, "https://sekurex.onrender.com");
-        if (qid == null || qid.isEmpty() || relay == null || relay.isEmpty()) return;
+        String rawRelays = prefs.getString(KEY_RELAY_URL, DEFAULT_RELAY_URLS);
+        if (qid == null || qid.isEmpty()) return;
+        if (rawRelays == null || rawRelays.trim().isEmpty()) {
+            rawRelays = DEFAULT_RELAY_URLS;
+        }
 
-        final String cleanRelay = relay.replaceAll("/+$", "");
         final String cleanQid = qid.trim().toLowerCase();
+        final List<String> relayList = new ArrayList<>();
+        for (String part : rawRelays.split(",")) {
+            String trimmed = part.trim().replaceAll("/+$", "");
+            if (!trimmed.isEmpty() && !relayList.contains(trimmed)) {
+                relayList.add(trimmed);
+            }
+        }
+        // Ensure upgraded clients with only legacy primary URL stored also check Relay #2.
+        if (relayList.size() == 1 && "https://sekurex.onrender.com".equals(relayList.get(0))) {
+            relayList.add("https://sekurex-relay-2.onrender.com");
+        }
+        if (relayList.isEmpty()) return;
 
         new Thread(() -> {
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL(cleanRelay + "/api/v2/blind/count/" + cleanQid);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
-                if (conn.getResponseCode() == 200) {
-                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line);
-                    br.close();
-                    JSONObject obj = new JSONObject(sb.toString());
-                    int count = obj.optInt("count", 0);
-                    if (count > 0 && count != lastNotifiedCount && isInBackground) {
-                        lastNotifiedCount = count;
-                        showBlindMessageNotification(count);
-                    } else if (count == 0) {
-                        lastNotifiedCount = 0;
+            int totalCount = 0;
+            boolean anyReachable = false;
+            for (String cleanRelay : relayList) {
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(cleanRelay + "/api/v2/blind/count/" + cleanQid);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(8000);
+                    if (conn.getResponseCode() == 200) {
+                        anyReachable = true;
+                        BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line);
+                        br.close();
+                        JSONObject obj = new JSONObject(sb.toString());
+                        totalCount += obj.optInt("count", 0);
                     }
+                } catch (Exception ignored) {
+                    // Continue checking backup relay(s)
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-            } catch (Exception ignored) {
-                // Silent retry on next poll interval
-            } finally {
-                if (conn != null) conn.disconnect();
+            }
+            if (!anyReachable) return;
+            if (totalCount > 0 && totalCount != lastNotifiedCount && isInBackground) {
+                lastNotifiedCount = totalCount;
+                showBlindMessageNotification(totalCount);
+            } else if (totalCount == 0) {
+                lastNotifiedCount = 0;
             }
         }).start();
     }
@@ -242,7 +263,7 @@ public class MainActivity extends BridgeActivity {
                 SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                 prefs.edit()
                     .putString(KEY_QUEUE_ID, queueId == null ? "" : queueId.trim().toLowerCase())
-                    .putString(KEY_RELAY_URL, relayBaseUrl == null ? "https://sekurex.onrender.com" : relayBaseUrl.trim())
+                    .putString(KEY_RELAY_URL, (relayBaseUrl == null || relayBaseUrl.trim().isEmpty()) ? DEFAULT_RELAY_URLS : relayBaseUrl.trim())
                     .apply();
             } catch (Exception ignored) {}
         }
