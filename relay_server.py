@@ -283,6 +283,25 @@ async def blind_deposit(entry: BlindDepositIn) -> BlindDepositOut:
 
 
 @app.get(
+    "/api/v2/blind/count/{queue_id}",
+    summary="Read-only blind queue count (zero content, zero deletion)",
+)
+def blind_count(queue_id: str) -> Dict[str, Any]:
+    """
+    Returns ONLY the number of waiting encrypted envelopes for queue_id.
+    Does NOT return ciphertext, does NOT delete envelopes, and stores zero identity.
+    Used by Android background notification polling to show a blind wake-up alert.
+    """
+    clean_qid = queue_id.strip().lower()
+    if not QUEUE_ID_REGEX.match(clean_qid):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="queue_id must be 8-128 lowercase hexadecimal characters.",
+        )
+    return {"queue_id": clean_qid, "count": db.count_queue(clean_qid)}
+
+
+@app.get(
     "/api/v2/blind/fetch/{queue_id}",
     response_model=BlindFetchOut,
     summary="Burn-on-Fetch: Query & Atomically Purge Envelopes",

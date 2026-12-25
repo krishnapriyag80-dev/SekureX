@@ -384,9 +384,17 @@ export default function SekurexMessenger({
     activeSessionIdRef.current = activeSessionId;
   }, [activeSessionId]);
   const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
+  const isMobileChatOpenRef = useRef(isMobileChatOpen);
+  useEffect(() => {
+    isMobileChatOpenRef.current = isMobileChatOpen;
+  }, [isMobileChatOpen]);
   const [isMobileScreen, setIsMobileScreen] = useState(
     typeof window !== "undefined" ? window.innerWidth <= 1024 : false
   );
+  const isMobileScreenRef = useRef(isMobileScreen);
+  useEffect(() => {
+    isMobileScreenRef.current = isMobileScreen;
+  }, [isMobileScreen]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -649,6 +657,19 @@ export default function SekurexMessenger({
     fetchNetworkPeers();
   }, [defaultSovereignId]);
 
+  // Register blind queue ID with native Android background notification poller
+  useEffect(() => {
+    try {
+      if (myQueueId && window.SekurexNative?.setBlindQueueId) {
+        window.SekurexNative.setBlindQueueId(myQueueId, getBaseUrl());
+      }
+    } catch {}
+  }, [myQueueId]);
+
+  // Keep receipt helpers in live refs so WebSocket/polling closures never go stale
+  const applyIncomingReceiptRef = useRef(null);
+  const sendSilentReceiptRef = useRef(null);
+
   // Live Dual-Relay Real-Time WebSocket Stream (< 50ms Delivery) with Auto-Reconnect
   useEffect(() => {
     let ws;
@@ -732,11 +753,11 @@ export default function SekurexMessenger({
                       return;
                     }
                     if (parsed.readReceipt) {
-                      applyIncomingReceipt("read", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
+                      applyIncomingReceiptRef.current?.("read", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
                       return;
                     }
                     if (parsed.deliveryReceipt) {
-                      applyIncomingReceipt("delivered_peer", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
+                      applyIncomingReceiptRef.current?.("delivered_peer", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
                       return;
                     }
                     if (parsed.msgId) incomingRemoteMsgId = parsed.msgId;
@@ -821,16 +842,32 @@ export default function SekurexMessenger({
             const targetThreadId = existingMatchWs
               ? existingMatchWs.id
               : `peer_${incomingSenderPublicKeyHex || senderId}`;
-            const isViewingThreadWs = isMobileScreen
-              ? (isMobileChatOpen && activeSessionIdRef.current === targetThreadId)
+            const isViewingThreadWs = isMobileScreenRef.current
+              ? (isMobileChatOpenRef.current && activeSessionIdRef.current === targetThreadId)
               : activeSessionIdRef.current === targetThreadId;
             if (incomingRemoteMsgId && existingMatchWs) {
               if (isViewingThreadWs) {
                 incomingBubble.readSent = true;
-                sendSilentReceipt("read", [incomingRemoteMsgId], existingMatchWs);
+                sendSilentReceiptRef.current?.("read", [incomingRemoteMsgId], existingMatchWs);
               } else {
-                sendSilentReceipt("delivery", [incomingRemoteMsgId], existingMatchWs);
+                sendSilentReceiptRef.current?.("delivery", [incomingRemoteMsgId], existingMatchWs);
               }
+            }
+            // If peer just sent a real reply, earlier outgoing messages in this thread were clearly read
+            if (existingMatchWs) {
+              setMessagesBySession((prev) => {
+                const list = prev[targetThreadId];
+                if (!list || list.length === 0) return prev;
+                let changed = false;
+                const updated = list.map((m) => {
+                  if (m.isOutgoing && m.status !== "read" && m.status !== "failed") {
+                    changed = true;
+                    return { ...m, status: "read" };
+                  }
+                  return m;
+                });
+                return changed ? { ...prev, [targetThreadId]: updated } : prev;
+              });
             }
 
             setSessions((prev) => {
@@ -977,11 +1014,11 @@ export default function SekurexMessenger({
                       continue;
                     }
                     if (parsed.readReceipt) {
-                      applyIncomingReceipt("read", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
+                      applyIncomingReceiptRef.current?.("read", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
                       continue;
                     }
                     if (parsed.deliveryReceipt) {
-                      applyIncomingReceipt("delivered_peer", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
+                      applyIncomingReceiptRef.current?.("delivered_peer", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
                       continue;
                     }
                     if (parsed.msgId) incomingRemoteMsgIdPoll = parsed.msgId;
@@ -1063,13 +1100,31 @@ export default function SekurexMessenger({
             const targetThreadId = existingMatchPoll
               ? existingMatchPoll.id
               : `peer_${incomingSenderPublicKeyHex || senderId}`;
+            const isViewingThreadPoll = isMobileScreenRef.current
+              ? (isMobileChatOpenRef.current && activeSessionIdRef.current === targetThreadId)
+              : activeSessionIdRef.current === targetThreadId;
             if (incomingRemoteMsgIdPoll && existingMatchPoll) {
-              if (activeSessionIdRef.current === targetThreadId) {
+              if (isViewingThreadPoll) {
                 incomingBubble.readSent = true;
-                sendSilentReceipt("read", [incomingRemoteMsgIdPoll], existingMatchPoll);
+                sendSilentReceiptRef.current?.("read", [incomingRemoteMsgIdPoll], existingMatchPoll);
               } else {
-                sendSilentReceipt("delivery", [incomingRemoteMsgIdPoll], existingMatchPoll);
+                sendSilentReceiptRef.current?.("delivery", [incomingRemoteMsgIdPoll], existingMatchPoll);
               }
+            }
+            if (existingMatchPoll) {
+              setMessagesBySession((prev) => {
+                const list = prev[targetThreadId];
+                if (!list || list.length === 0) return prev;
+                let changed = false;
+                const updated = list.map((m) => {
+                  if (m.isOutgoing && m.status !== "read" && m.status !== "failed") {
+                    changed = true;
+                    return { ...m, status: "read" };
+                  }
+                  return m;
+                });
+                return changed ? { ...prev, [targetThreadId]: updated } : prev;
+              });
             }
 
             setSessions((prev) => {
@@ -1351,7 +1406,39 @@ export default function SekurexMessenger({
         });
       }
     } catch {}
-  }, [defaultSovereignId, myPublicKeyHex]);
+  }, [defaultSovereignId, myQueueId, myPublicKeyHex, findMatchingSession]);
+
+  // Keep live refs synced for WebSocket & HTTP poll handlers
+  useEffect(() => {
+    applyIncomingReceiptRef.current = applyIncomingReceipt;
+    sendSilentReceiptRef.current = sendSilentReceipt;
+  }, [applyIncomingReceipt, sendSilentReceipt]);
+
+  // Automatically clear unread & emit read receipts whenever a chat is actively viewed
+  useEffect(() => {
+    if (!activeSessionId) return;
+    if (isMobileScreen && !isMobileChatOpen) return;
+    const activeObj = sessionsRef.current.find((s) => s.id === activeSessionId);
+    if (!activeObj) return;
+    if (activeObj.unreadCount > 0) {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === activeSessionId && s.unreadCount ? { ...s, unreadCount: 0 } : s))
+      );
+    }
+    const threadMsgs = messagesBySession[activeSessionId] || [];
+    const unreadRemoteIds = threadMsgs
+      .filter((m) => !m.isOutgoing && m.remoteId && !m.readSent)
+      .map((m) => m.remoteId);
+    if (unreadRemoteIds.length > 0) {
+      setMessagesBySession((prev) => ({
+        ...prev,
+        [activeSessionId]: (prev[activeSessionId] || []).map((m) =>
+          !m.isOutgoing && m.remoteId && !m.readSent ? { ...m, readSent: true } : m
+        )
+      }));
+      sendSilentReceipt("read", unreadRemoteIds, activeObj);
+    }
+  }, [activeSessionId, isMobileScreen, isMobileChatOpen, messagesBySession, sendSilentReceipt]);
 
   const handleSaveProfile = () => {
     const trimmed = editDisplayName.trim();
@@ -2069,32 +2156,93 @@ export default function SekurexMessenger({
     }
   };
 
-  // Switch between Front and Back Camera during video call
+  // Switch between Front and Back Camera during video call (release-first for Android Camera2 HAL)
   const handleFlipCamera = async () => {
     if (!localStreamRef.current || isFlippingCamera) return;
     setIsFlippingCamera(true);
     const nextFacing = cameraFacing === "user" ? "environment" : "user";
+    const oldVideoTracks = localStreamRef.current.getVideoTracks();
+    const oldAudioTracks = localStreamRef.current.getAudioTracks();
+    const oldDeviceId = oldVideoTracks[0]?.getSettings?.()?.deviceId || "";
+
     try {
-      let newCamStream;
+      // 1. Discover physical video devices before closing current stream
+      let targetDeviceId = "";
       try {
-        newCamStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { exact: nextFacing } },
-          audio: false
-        });
-      } catch {
-        newCamStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: nextFacing } },
-          audio: false
-        });
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === "videoinput");
+        if (videoInputs.length > 1) {
+          const backMatch = videoInputs.find((d) => /back|rear|environment/i.test(d.label));
+          const frontMatch = videoInputs.find((d) => /front|user|selfie/i.test(d.label));
+          if (nextFacing === "environment" && backMatch) {
+            targetDeviceId = backMatch.deviceId;
+          } else if (nextFacing === "user" && frontMatch) {
+            targetDeviceId = frontMatch.deviceId;
+          } else {
+            const other = videoInputs.find((d) => d.deviceId !== oldDeviceId);
+            if (other) targetDeviceId = other.deviceId;
+          }
+        }
+      } catch {}
+
+      // 2. Release current camera FIRST so Android Camera2 HAL unlocks the other sensor
+      oldVideoTracks.forEach((t) => {
+        try { t.stop(); } catch {}
+      });
+      await new Promise((r) => setTimeout(r, 150));
+
+      // 3. Open the target camera with progressive fallbacks
+      let newCamStream = null;
+      const attempts = [];
+      if (targetDeviceId) {
+        attempts.push({ video: { deviceId: { exact: targetDeviceId } }, audio: false });
       }
-      const newVideoTrack = newCamStream.getVideoTracks()[0];
-      if (!newVideoTrack) {
-        setIsFlippingCamera(false);
+      attempts.push({ video: { facingMode: { ideal: nextFacing } }, audio: false });
+      attempts.push({ video: { facingMode: nextFacing }, audio: false });
+
+      let lastErr = null;
+      for (const constraints of attempts) {
+        try {
+          newCamStream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      // If switching failed, reopen original camera so call doesn't stay black
+      if (!newCamStream) {
+        try {
+          newCamStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: cameraFacing } },
+            audio: false
+          });
+        } catch {}
+        if (!newCamStream) {
+          throw lastErr || new Error("No alternate camera available");
+        }
+        const restoredTrack = newCamStream.getVideoTracks()[0];
+        if (restoredTrack) {
+          restoredTrack.enabled = !activeCall?.isVideoOff;
+          if (peerConnectionRef.current) {
+            const sender = peerConnectionRef.current.getSenders().find((s) => s.track?.kind === "video");
+            if (sender) await sender.replaceTrack(restoredTrack);
+          }
+          const restoredStream = new MediaStream([restoredTrack, ...oldAudioTracks]);
+          localStreamRef.current = restoredStream;
+          if (localVideoRef.current) {
+            localVideoRef.current.srcObject = restoredStream;
+            localVideoRef.current.play().catch(() => {});
+          }
+        }
+        alert("Back camera could not be opened on this device.");
         return;
       }
+
+      const newVideoTrack = newCamStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
       newVideoTrack.enabled = !activeCall?.isVideoOff;
 
-      // Replace outgoing video track inside live RTCPeerConnection
       if (peerConnectionRef.current) {
         const videoSender = peerConnectionRef.current
           .getSenders()
@@ -2104,9 +2252,6 @@ export default function SekurexMessenger({
         }
       }
 
-      // Stop old video tracks and swap track inside localStreamRef
-      const oldAudioTracks = localStreamRef.current.getAudioTracks();
-      localStreamRef.current.getVideoTracks().forEach((t) => t.stop());
       const updatedStream = new MediaStream([newVideoTrack, ...oldAudioTracks]);
       localStreamRef.current = updatedStream;
       if (localVideoRef.current) {
@@ -2445,67 +2590,67 @@ export default function SekurexMessenger({
     });
   };
 
-  // Handle Encrypted Photo / File Upload with Client-Side Auto-Compression
+  // Handle Encrypted Multi-Photo / File Upload with Client-Side Auto-Compression
   const handleFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []).slice(0, 10);
+    if (files.length === 0) return;
 
-    if (file.type.startsWith("image/")) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          // Downscale to max 1024px to ensure < 100KB payload (fast end-to-end encryption & no localStorage overflow)
-          const maxDim = 1024;
-          let width = img.width;
-          let height = img.height;
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
+    files.forEach((file) => {
+      if (file.type.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 1024;
+            let width = img.width;
+            let height = img.height;
+            if (width > maxDim || height > maxDim) {
+              if (width > height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
             }
-          }
-          const canvas = document.createElement("canvas");
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedDataUrl = canvas.toDataURL("image/jpeg", 0.75);
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressedDataUrl = canvas.toDataURL("image/jpeg", 0.75);
 
+            handleSendMessage({
+              text: "",
+              attachment: {
+                name: file.name,
+                size: Math.round(compressedDataUrl.length * 0.75),
+                type: "image/jpeg",
+                isImage: true,
+                url: compressedDataUrl
+              }
+            });
+          };
+          img.src = event.target.result;
+        };
+        reader.readAsDataURL(file);
+      } else {
+        const reader = new FileReader();
+        reader.onload = () => {
           handleSendMessage({
-            text: "",
+            text: `📎 File: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`,
             attachment: {
               name: file.name,
-              size: Math.round(compressedDataUrl.length * 0.75),
-              type: "image/jpeg",
-              isImage: true,
-              url: compressedDataUrl
+              size: file.size,
+              type: file.type || "application/octet-stream",
+              isImage: false,
+              url: reader.result
             }
           });
         };
-        img.src = event.target.result;
-      };
-      reader.readAsDataURL(file);
-    } else {
-      // Non-image file (PDF, TXT, etc.)
-      const reader = new FileReader();
-      reader.onload = () => {
-        handleSendMessage({
-          text: `📎 File: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`,
-          attachment: {
-            name: file.name,
-            size: file.size,
-            type: file.type || "application/octet-stream",
-            isImage: false,
-            url: reader.result
-          }
-        });
-      };
-      reader.readAsDataURL(file);
-    }
+        reader.readAsDataURL(file);
+      }
+    });
     e.target.value = "";
   };
 
@@ -3080,7 +3225,8 @@ export default function SekurexMessenger({
         { label: "Seed Phrase Vault Backup", icon: Lock, action: () => openVaultTab("backup") },
         { label: "Register Public Key on Chain", icon: Key, action: () => handleRegisterKeyOnChain?.() },
         ...(!isInstalled ? [{ label: "Install Mobile App", icon: Smartphone, action: () => (onOpenInstallModal ? onOpenInstallModal() : setShowMobileAppModal(true)) }] : []),
-        { label: "Log out / Switch Account", icon: LogOut, action: () => onLockEnclave?.() }
+        { label: "Fingerprint Unlock", icon: Fingerprint, action: () => { setShowRightInfoDrawer(true); setShowBioSetup(true); } },
+        { label: "Log out / Switch Account", icon: LogOut, action: () => { try { window.SekurexNative?.setBlindQueueId?.("", ""); } catch {} onLockEnclave?.(); } }
       ]
     }
   ];
@@ -3101,10 +3247,11 @@ export default function SekurexMessenger({
         overflow: "hidden"
       }}
     >
-      {/* Hidden File Input */}
+      {/* Hidden Multi-File / Multi-Photo Input */}
       <input
         type="file"
         ref={fileInputRef}
+        multiple
         onChange={handleFileUpload}
         style={{ display: "none" }}
       />
@@ -4243,7 +4390,7 @@ export default function SekurexMessenger({
                       style={{ marginBottom: "6px", cursor: "pointer", maxWidth: "240px" }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setPreviewImage(msg.attachment.url);
+                        setPreviewImage({ url: msg.attachment.url, msgId: msg.id });
                       }}
                       title="Click to view full image"
                     >
@@ -6894,52 +7041,53 @@ export default function SekurexMessenger({
                   </button>
                 </div>
               )}
-              {isBiometricAvailable() && (
-                <>
+              {/* Always show Fingerprint unlock row (never silently hidden) */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isBiometricAvailable()) {
+                    alert("Fingerprint unlock needs Android 9+ with a fingerprint or screen lock PIN set up in your phone's Android Settings.");
+                    return;
+                  }
+                  if (bioEnabled) {
+                    if (window.confirm("Disable Fingerprint unlock?")) handleDisableBiometric();
+                  } else {
+                    setShowBioSetup((v) => !v);
+                  }
+                }}
+                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "9px" }}>
+                  <Fingerprint size={15} color="#18c973" /> Fingerprint unlock
+                </span>
+                <span style={{ fontSize: "11px", fontWeight: "700", color: !isBiometricAvailable() ? "#64748b" : bioEnabled ? "#18c973" : "#94a3b8" }}>
+                  {!isBiometricAvailable() ? "N/A" : bioEnabled ? "ON" : "OFF"}
+                </span>
+              </button>
+              {showBioSetup && !bioEnabled && isBiometricAvailable() && (
+                <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div style={{ fontSize: "11px", color: "#94a3b8" }}>
+                    Enter your current password once to enable fingerprint unlock.
+                  </div>
+                  <input
+                    type="password"
+                    value={bioPasswordInput}
+                    onChange={(e) => setBioPasswordInput(e.target.value)}
+                    placeholder="Current password"
+                    style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      if (bioEnabled) {
-                        if (window.confirm("Disable Fingerprint unlock?")) handleDisableBiometric();
-                      } else {
-                        setShowBioSetup((v) => !v);
-                      }
-                    }}
-                    style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+                    onClick={handleEnableBiometric}
+                    style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
                   >
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "9px" }}>
-                      <Fingerprint size={15} color="#18c973" /> Fingerprint unlock
-                    </span>
-                    <span style={{ fontSize: "11px", fontWeight: "700", color: bioEnabled ? "#18c973" : "#64748b" }}>
-                      {bioEnabled ? "ON" : "OFF"}
-                    </span>
+                    Enable fingerprint
                   </button>
-                  {showBioSetup && !bioEnabled && (
-                    <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                      <div style={{ fontSize: "11px", color: "#94a3b8" }}>
-                        Enter your current password once to enable fingerprint unlock.
-                      </div>
-                      <input
-                        type="password"
-                        value={bioPasswordInput}
-                        onChange={(e) => setBioPasswordInput(e.target.value)}
-                        placeholder="Current password"
-                        style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
-                      />
-                      <button
-                        type="button"
-                        onClick={handleEnableBiometric}
-                        style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
-                      >
-                        Enable fingerprint
-                      </button>
-                    </div>
-                  )}
-                </>
+                </div>
               )}
               <button
                 type="button"
-                onClick={() => { setShowRightInfoDrawer(false); onLockEnclave?.(); }}
+                onClick={() => { setShowRightInfoDrawer(false); try { window.SekurexNative?.setBlindQueueId?.("", ""); } catch {} onLockEnclave?.(); }}
                 style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(244,63,94,0.08)", border: "1px solid rgba(244,63,94,0.22)", color: "#fda4af", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
               >
                 <LogOut size={15} color="#fda4af" /> Log out
@@ -7272,55 +7420,87 @@ export default function SekurexMessenger({
         </div>
       )}
 
-      {/* Fullscreen Image Lightbox Modal */}
-      {previewImage && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0, 0, 0, 0.92)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 9999,
-            padding: "20px"
-          }}
-          onClick={() => setPreviewImage(null)}
-        >
-          <button
-            onClick={() => setPreviewImage(null)}
+      {/* Fullscreen Image Lightbox Modal (with Delete button) */}
+      {previewImage && (() => {
+        const previewUrl = typeof previewImage === "string" ? previewImage : previewImage.url;
+        const previewMsgId = typeof previewImage === "object" ? previewImage.msgId : null;
+        return (
+          <div
             style={{
-              position: "absolute",
-              top: "20px",
-              right: "20px",
-              background: "rgba(255, 255, 255, 0.1)",
-              border: "1px solid rgba(255, 255, 255, 0.2)",
-              borderRadius: "50%",
-              width: "40px",
-              height: "40px",
+              position: "fixed",
+              inset: 0,
+              background: "rgba(0, 0, 0, 0.94)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              color: "#ffffff",
-              cursor: "pointer"
+              zIndex: 9999,
+              padding: "20px"
             }}
+            onClick={() => setPreviewImage(null)}
           >
-            <X size={20} />
-          </button>
-          <img
-            src={previewImage}
-            alt="Preview"
-            style={{
-              maxWidth: "92vw",
-              maxHeight: "88vh",
-              borderRadius: "12px",
-              boxShadow: "0 10px 40px rgba(0, 0, 0, 0.8)",
-              objectFit: "contain"
-            }}
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+            <div style={{ position: "absolute", top: "24px", right: "20px", display: "flex", gap: "10px" }} onClick={(e) => e.stopPropagation()}>
+              {previewMsgId && (
+                <button
+                  type="button"
+                  title="Delete photo"
+                  aria-label="Delete photo"
+                  onClick={() => {
+                    if (window.confirm("Delete this photo from this chat?")) {
+                      handleDeleteMessage(previewMsgId);
+                      setPreviewImage(null);
+                    }
+                  }}
+                  style={{
+                    background: "rgba(244, 63, 94, 0.2)",
+                    border: "1px solid rgba(244, 63, 94, 0.45)",
+                    borderRadius: "50%",
+                    width: "40px",
+                    height: "40px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#fda4af",
+                    cursor: "pointer"
+                  }}
+                >
+                  <Trash2 size={18} />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Close preview"
+                onClick={() => setPreviewImage(null)}
+                style={{
+                  background: "rgba(255, 255, 255, 0.1)",
+                  border: "1px solid rgba(255, 255, 255, 0.2)",
+                  borderRadius: "50%",
+                  width: "40px",
+                  height: "40px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#ffffff",
+                  cursor: "pointer"
+                }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <img
+              src={previewUrl}
+              alt="Preview"
+              style={{
+                maxWidth: "92vw",
+                maxHeight: "86vh",
+                borderRadius: "12px",
+                boxShadow: "0 10px 40px rgba(0, 0, 0, 0.8)",
+                objectFit: "contain"
+              }}
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -2,10 +2,15 @@ package com.sekurex.app;
 
 import android.Manifest;
 import android.app.KeyguardManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
@@ -15,12 +20,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -29,9 +37,13 @@ import com.getcapacitor.BridgeActivity;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,14 +51,31 @@ import java.util.concurrent.Executor;
 
 public class MainActivity extends BridgeActivity {
     private static final int PERMISSION_REQUEST_CODE = 1001;
+    private static final String PREFS_NAME = "sekurex_native_prefs";
+    private static final String KEY_QUEUE_ID = "blind_queue_id";
+    private static final String KEY_RELAY_URL = "relay_base_url";
+    private static final String NOTIF_CHANNEL_ID = "sekurex_messages";
+    private static final int NOTIF_ID = 4201;
+    private static final long POLL_INTERVAL_MS = 25000L;
+
+    private final Handler bgHandler = new Handler(Looper.getMainLooper());
+    private boolean isInBackground = false;
+    private int lastNotifiedCount = 0;
+
+    private final Runnable bgPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isInBackground) return;
+            checkBlindQueueCountInBackground();
+            bgHandler.postDelayed(this, POLL_INTERVAL_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         // Let Capacitor 8's built-in SystemBars plugin manage system bar & IME insets.
-        // CSS reads --safe-area-inset-top / --safe-area-inset-bottom so the header stays
-        // below the clock & battery AND there is zero double keyboard gap.
         getWindow().setStatusBarColor(Color.parseColor("#12161f"));
         getWindow().setNavigationBarColor(Color.parseColor("#12161f"));
 
@@ -56,7 +85,8 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(false);
         }
 
-        // Attach native bridges (BiometricPrompt + Downloads file saver, zero external deps)
+        createNotificationChannel();
+
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView wv = getBridge().getWebView();
             wv.addJavascriptInterface(new BiometricBridge(this), "SekurexBiometric");
@@ -65,7 +95,6 @@ public class MainActivity extends BridgeActivity {
 
         requestMediaPermissionsIfNeeded();
 
-        // Route Android swipe-back gesture & back button into the web UI first.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -90,11 +119,132 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    @Override
+    public void onStart() {
+        super.onStart();
+        isInBackground = false;
+        bgHandler.removeCallbacks(bgPollRunnable);
+        lastNotifiedCount = 0;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIF_ID);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        isInBackground = true;
+        bgHandler.removeCallbacks(bgPollRunnable);
+        bgHandler.postDelayed(bgPollRunnable, 5000L);
+    }
+
+    @Override
+    public void onDestroy() {
+        isInBackground = false;
+        bgHandler.removeCallbacks(bgPollRunnable);
+        super.onDestroy();
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                NOTIF_CHANNEL_ID,
+                "Encrypted Messages",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            channel.setDescription("Blind wake-up alerts when new encrypted messages arrive");
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.createNotificationChannel(channel);
+        }
+    }
+
+    private void checkBlindQueueCountInBackground() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String qid = prefs.getString(KEY_QUEUE_ID, "");
+        String relay = prefs.getString(KEY_RELAY_URL, "https://sekurex.onrender.com");
+        if (qid == null || qid.isEmpty() || relay == null || relay.isEmpty()) return;
+
+        final String cleanRelay = relay.replaceAll("/+$", "");
+        final String cleanQid = qid.trim().toLowerCase();
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(cleanRelay + "/api/v2/blind/count/" + cleanQid);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                if (conn.getResponseCode() == 200) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close();
+                    JSONObject obj = new JSONObject(sb.toString());
+                    int count = obj.optInt("count", 0);
+                    if (count > 0 && count != lastNotifiedCount && isInBackground) {
+                        lastNotifiedCount = count;
+                        showBlindMessageNotification(count);
+                    } else if (count == 0) {
+                        lastNotifiedCount = 0;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Silent retry on next poll interval
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void showBlindMessageNotification(int count) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+        }
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pi = PendingIntent.getActivity(this, 0, intent, piFlags);
+
+        String body = count == 1
+            ? "New encrypted message"
+            : count + " new encrypted messages";
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
+            .setSmallIcon(getApplicationInfo().icon)
+            .setContentTitle("SekureX")
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi);
+
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify(NOTIF_ID, builder.build());
+    }
+
     public class NativeFileBridge {
         private final Context ctx;
 
         NativeFileBridge(Context ctx) {
             this.ctx = ctx;
+        }
+
+        @JavascriptInterface
+        public void setBlindQueueId(String queueId, String relayBaseUrl) {
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                prefs.edit()
+                    .putString(KEY_QUEUE_ID, queueId == null ? "" : queueId.trim().toLowerCase())
+                    .putString(KEY_RELAY_URL, relayBaseUrl == null ? "https://sekurex.onrender.com" : relayBaseUrl.trim())
+                    .apply();
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -247,6 +397,11 @@ public class MainActivity extends BridgeActivity {
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
         }
         if (!needed.isEmpty()) {
             ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), PERMISSION_REQUEST_CODE);

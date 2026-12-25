@@ -192,7 +192,11 @@ export default function LoginPage({
       onLoginSuccess(unlockedIdentity);
     } catch {
       setIsLoading(false);
-      setErrorMsg("Incorrect password. Please try again.");
+      if (/^[0-9a-fA-F]{64}$/.test(passToUse.trim())) {
+        setErrorMsg("That looks like a 64-character Recovery Key, not your password. Tap 'Restore' below to use a Recovery Key.");
+      } else {
+        setErrorMsg("Incorrect password. Please try again.");
+      }
     }
   };
 
