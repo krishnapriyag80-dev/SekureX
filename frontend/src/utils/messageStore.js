@@ -1,5 +1,8 @@
-// Persistent IndexedDB message storage (hundreds of MB / GBs limit vs 5 MB localStorage limit).
-// Eliminates silent QuotaExceededError message loss after sending photos, videos, or audio files.
+// Persistent AES-256-GCM Encrypted IndexedDB message storage.
+// Holds hundreds of MB / GBs (no 5 MB localStorage cap) AND encrypts every message
+// and attachment at rest using HKDF-SHA256(privateKeyBytes, "sekurex-v3-message-storage").
+import { encryptMessagesAtRest, decryptMessagesAtRest } from "../crypto/doubleRatchet.js";
+
 const DB_NAME = "sekurex_storage_v1";
 const DB_VERSION = 1;
 const STORE_NAME = "messages";
@@ -22,7 +25,7 @@ function openMessageDb() {
   });
 }
 
-export async function loadMessagesPersistent(sovereignId) {
+export async function loadMessagesPersistent(sovereignId, privateKeyBytes = null) {
   const key = `sekurex_messages_${sovereignId}`;
   try {
     const db = await openMessageDb();
@@ -33,6 +36,14 @@ export async function loadMessagesPersistent(sovereignId) {
       req.onerror = () => reject(req.error);
     });
     if (idbVal && typeof idbVal === "object") {
+      if (idbVal.format === "sekurex-msg-store-v1-aes256gcm") {
+        if (!privateKeyBytes) return {};
+        return decryptMessagesAtRest(idbVal, privateKeyBytes);
+      }
+      // Legacy unencrypted IndexedDB map -> immediately upgrade to AES-256-GCM at rest
+      if (privateKeyBytes) {
+        saveMessagesPersistent(sovereignId, idbVal, privateKeyBytes).catch(() => {});
+      }
       return idbVal;
     }
   } catch {
@@ -45,7 +56,10 @@ export async function loadMessagesPersistent(sovereignId) {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
-        saveMessagesPersistent(sovereignId, parsed).catch(() => {});
+        if (parsed.format === "sekurex-msg-store-v1-aes256gcm") {
+          return privateKeyBytes ? decryptMessagesAtRest(parsed, privateKeyBytes) : {};
+        }
+        saveMessagesPersistent(sovereignId, parsed, privateKeyBytes).catch(() => {});
         return parsed;
       }
     }
@@ -54,30 +68,31 @@ export async function loadMessagesPersistent(sovereignId) {
   return {};
 }
 
-export async function saveMessagesPersistent(sovereignId, messagesBySession) {
+export async function saveMessagesPersistent(sovereignId, messagesBySession, privateKeyBytes = null) {
   const key = `sekurex_messages_${sovereignId}`;
-  let savedToIdb = false;
+  const valueToStore = privateKeyBytes
+    ? encryptMessagesAtRest(messagesBySession || {}, privateKeyBytes)
+    : (messagesBySession || {});
+
   try {
     const db = await openMessageDb();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      const req = tx.objectStore(STORE_NAME).put(messagesBySession || {}, key);
+      const req = tx.objectStore(STORE_NAME).put(valueToStore, key);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
-    savedToIdb = true;
-  } catch {}
-
-  // Keep localStorage synced only if payload stays safely under ~2 MB
-  try {
-    const json = JSON.stringify(messagesBySession || {});
-    if (json.length < 2 * 1024 * 1024) {
-      localStorage.setItem(key, json);
-    } else if (savedToIdb) {
-      // Remove stale truncated localStorage entry so IndexedDB is the single source of truth
+    // Purge any legacy plaintext localStorage copy once stored encrypted in IndexedDB
+    try {
       localStorage.removeItem(key);
-    }
+    } catch {}
   } catch {
-    // Never lose data when localStorage quota is full — IndexedDB already holds it
+    // Fallback only if IndexedDB is unavailable (still encrypted if privateKeyBytes provided)
+    try {
+      const json = JSON.stringify(valueToStore);
+      if (json.length < 2 * 1024 * 1024) {
+        localStorage.setItem(key, json);
+      }
+    } catch {}
   }
 }

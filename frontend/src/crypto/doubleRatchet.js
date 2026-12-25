@@ -40,6 +40,86 @@ const DR_VERSION = "3";
 const DR_INIT_INFO = new TextEncoder().encode("sekurex-v3-dr-init");
 const DR_RK_INFO = new TextEncoder().encode("sekurex-v3-dr-rk");
 const DR_STORE_INFO = new TextEncoder().encode("sekurex-v3-ratchet-storage");
+const MSG_STORE_INFO = new TextEncoder().encode("sekurex-v3-message-storage");
+const MSG_STORE_SALT = new TextEncoder().encode("sekurex-v3-message-storage-salt-v1");
+const PAD_MAGIC = new Uint8Array([0x53, 0x58, 0x50, 0x01]); // "SXP\x01"
+const PAD_BUCKETS = [256, 512, 1024, 2048, 4096];
+
+/**
+ * Signal-style block-bucket plaintext padding for traffic-analysis resistance.
+ * Hides exact message length (e.g. "Hi" vs a 200-char sentence both encrypt to 256 bytes).
+ */
+export function padPlaintextBytes(rawBytes) {
+  const payloadLen = rawBytes.length;
+  const totalNeeded = 8 + payloadLen; // 4-byte magic + 4-byte BE length + payload
+  let targetSize = PAD_BUCKETS.find((b) => b >= totalNeeded);
+  if (!targetSize) {
+    targetSize = Math.ceil(totalNeeded / 4096) * 4096;
+  }
+  const padded = new Uint8Array(targetSize);
+  padded.set(PAD_MAGIC, 0);
+  const view = new DataView(padded.buffer, padded.byteOffset, padded.byteLength);
+  view.setUint32(4, payloadLen, false);
+  padded.set(rawBytes, 8);
+  return padded;
+}
+
+/**
+ * Removes SXP block-bucket padding (backward compatible with legacy unpadded payloads).
+ */
+export function unpadPlaintextBytes(bytes) {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === PAD_MAGIC[0] &&
+    bytes[1] === PAD_MAGIC[1] &&
+    bytes[2] === PAD_MAGIC[2] &&
+    bytes[3] === PAD_MAGIC[3]
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const payloadLen = view.getUint32(4, false);
+    if (8 + payloadLen > bytes.length) {
+      throw new Error("Invalid message padding length.");
+    }
+    return bytes.slice(8, 8 + payloadLen);
+  }
+  return bytes;
+}
+
+/**
+ * Encrypts local chat history/attachments at rest with AES-256-GCM
+ * using a domain-separated key derived via HKDF-SHA256 from the user's private key.
+ */
+export function encryptMessagesAtRest(messagesObj, myIdPrivInput) {
+  const priv = toKey32(myIdPrivInput, "storage private key");
+  const key = hkdf(sha256, priv, MSG_STORE_SALT, MSG_STORE_INFO, 32);
+  const iv = new Uint8Array(12);
+  fillRandomBytes(iv);
+  const plainBytes = new TextEncoder().encode(JSON.stringify(messagesObj || {}));
+  const ct = gcm(key, iv).encrypt(plainBytes);
+  return {
+    format: "sekurex-msg-store-v1-aes256gcm",
+    iv: bufferToBase64(iv),
+    ciphertext: bufferToBase64(ct),
+  };
+}
+
+/**
+ * Decrypts local chat history stored via encryptMessagesAtRest.
+ * Throws if wrong key or tampered ciphertext.
+ */
+export function decryptMessagesAtRest(storedValue, myIdPrivInput) {
+  if (!storedValue || typeof storedValue !== "object") return {};
+  if (storedValue.format !== "sekurex-msg-store-v1-aes256gcm") {
+    // Legacy unencrypted object — caller should immediately re-encrypt on next save
+    return storedValue;
+  }
+  const priv = toKey32(myIdPrivInput, "storage private key");
+  const key = hkdf(sha256, priv, MSG_STORE_SALT, MSG_STORE_INFO, 32);
+  const iv = base64ToBuffer(storedValue.iv);
+  const ct = base64ToBuffer(storedValue.ciphertext);
+  const plainBytes = gcm(key, iv).decrypt(ct);
+  return JSON.parse(new TextDecoder().decode(plainBytes));
+}
 const CK_MSG_INPUT = new Uint8Array([0x01]);
 const CK_NEXT_INPUT = new Uint8Array([0x02]);
 const MAX_SKIP = 50;
@@ -268,7 +348,8 @@ export function ratchetEncryptMessage(
   const nonce = new Uint8Array(12);
   fillRandomBytes(nonce);
   const aad = buildAAD(header, queueId);
-  const ciphertext = gcm(mk, nonce, aad).encrypt(new TextEncoder().encode(plaintext));
+  const paddedPlain = padPlaintextBytes(new TextEncoder().encode(plaintext));
+  const ciphertext = gcm(mk, nonce, aad).encrypt(paddedPlain);
 
   const packagePayload = {
     ...header,
@@ -313,7 +394,7 @@ function decryptWithMK(mk, nonceB64, ciphertextB64, header, queueId) {
   const nonce = base64ToBuffer(nonceB64);
   const ciphertext = base64ToBuffer(ciphertextB64);
   const aad = buildAAD(header, queueId);
-  const plainBytes = gcm(mk, nonce, aad).decrypt(ciphertext);
+  const plainBytes = unpadPlaintextBytes(gcm(mk, nonce, aad).decrypt(ciphertext));
   return new TextDecoder().decode(plainBytes);
 }
 

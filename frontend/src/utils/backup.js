@@ -61,7 +61,7 @@ export async function exportEncryptedBackup(currentUser, password) {
     throw new Error("Could not find local profile vault to back up.");
   }
 
-  const storedMessages = await loadMessagesPersistent(sid);
+  const storedMessages = await loadMessagesPersistent(sid, currentUser?.privateKeyBytes || null);
   const payload = {
     version: "sekurex-backup-v1",
     exportedAt: new Date().toISOString(),
@@ -160,34 +160,35 @@ export async function importEncryptedBackup(fileText, password) {
   );
   localStorage.setItem(PROFILES_KEY, JSON.stringify([prof, ...filtered]));
 
-  // Restore contacts, chat history (IndexedDB + small localStorage mirror), and encrypted ratchet state
+  // Restore contacts, chat history (encrypted in IndexedDB), and encrypted ratchet state
   localStorage.setItem(`sekurex_sessions_${sid}`, JSON.stringify(payload.sessions || []));
-  await saveMessagesPersistent(sid, payload.messages || {});
-  if (payload.ratchetRaw) {
-    localStorage.setItem(`sekurex_ratchet_${sid}`, payload.ratchetRaw);
-  }
-  localStorage.setItem(`sekurex_backup_ack_${sid}`, "1");
-
-  // Unlock private key using the profile's own password (same as backup password if unchanged)
-  let privateKeyBytes = null;
+  let restoredPrivBytes = null;
   try {
     const pSalt = base64ToBuffer(prof.vault.salt);
     const pIv = base64ToBuffer(prof.vault.iv);
     const pEnc = base64ToBuffer(prof.vault.encryptedKey);
     const pkRes = await deriveBackupAesKey(password, pSalt);
     if (pkRes.subtle) {
-      privateKeyBytes = new Uint8Array(await pkRes.subtle.decrypt({ name: "AES-GCM", iv: pIv }, pkRes.aesKey, pEnc));
+      restoredPrivBytes = new Uint8Array(await pkRes.subtle.decrypt({ name: "AES-GCM", iv: pIv }, pkRes.aesKey, pEnc));
     } else {
-      privateKeyBytes = gcm(pkRes.rawKey, pIv).decrypt(pEnc);
+      restoredPrivBytes = gcm(pkRes.rawKey, pIv).decrypt(pEnc);
     }
-  } catch {
-    // If backup password differs from profile login password, return null identity so user logs in with profile password
+  } catch {}
+  await saveMessagesPersistent(sid, payload.messages || {}, restoredPrivBytes ? restoredPrivBytes.subarray(0, 32) : null);
+  if (payload.ratchetRaw) {
+    localStorage.setItem(`sekurex_ratchet_${sid}`, payload.ratchetRaw);
+  }
+  localStorage.setItem(`sekurex_backup_ack_${sid}`, "1");
+
+  // Unlock private key using the profile's own password (same as backup password if unchanged)
+  if (!restoredPrivBytes) {
     return {
       unlockedIdentity: null,
       profile: prof,
       contacts: (payload.sessions || []).length
     };
   }
+  const privateKeyBytes = restoredPrivBytes;
 
   const publicKeyBytes = base64ToBuffer(prof.publicKeyBase64);
   const pubHex = bufferToHex(publicKeyBytes);

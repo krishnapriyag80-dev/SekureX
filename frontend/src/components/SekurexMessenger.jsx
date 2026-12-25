@@ -420,7 +420,7 @@ export default function SekurexMessenger({
 
   useEffect(() => {
     let cancelled = false;
-    loadMessagesPersistent(defaultSovereignId)
+    loadMessagesPersistent(defaultSovereignId, currentUser?.privateKeyBytes || null)
       .then((loaded) => {
         if (cancelled) return;
         if (loaded && typeof loaded === "object" && Object.keys(loaded).length > 0) {
@@ -431,9 +431,9 @@ export default function SekurexMessenger({
         if (!cancelled) hasLoadedMessagesRef.current = true;
       });
     return () => { cancelled = true; };
-  }, [defaultSovereignId]);
+  }, [defaultSovereignId, currentUser?.privateKeyBytes]);
 
-  // Persist sessions and messages (IndexedDB holds hundreds of MBs/GBs without silent loss)
+  // Persist sessions and AES-256-GCM encrypted messages in IndexedDB
   useEffect(() => {
     try {
       localStorage.setItem(`sekurex_sessions_${defaultSovereignId}`, JSON.stringify(sessions));
@@ -442,8 +442,8 @@ export default function SekurexMessenger({
 
   useEffect(() => {
     if (!hasLoadedMessagesRef.current) return;
-    saveMessagesPersistent(defaultSovereignId, messagesBySession);
-  }, [messagesBySession, defaultSovereignId]);
+    saveMessagesPersistent(defaultSovereignId, messagesBySession, currentUser?.privateKeyBytes || null);
+  }, [messagesBySession, defaultSovereignId, currentUser?.privateKeyBytes]);
 
   // Auto-heal / repair corrupted ciphertexts from previous sessions or legacy fallback
   useEffect(() => {
@@ -793,6 +793,10 @@ export default function SekurexMessenger({
                   const parsed = JSON.parse(recoveredText);
                   if (parsed && typeof parsed === "object") {
                     if (parsed.callSignal) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 call signal spoofing attempt");
+                        return;
+                      }
                       handleIncomingCallSignal(
                         parsed.callSignal,
                         parsed.senderId || envelope.sender_id,
@@ -802,6 +806,10 @@ export default function SekurexMessenger({
                       return;
                     }
                     if (parsed.profileUpdate) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 profile update spoofing attempt");
+                        return;
+                      }
                       applyIncomingProfileUpdate(
                         parsed.senderId || envelope.sender_id,
                         incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
@@ -812,10 +820,18 @@ export default function SekurexMessenger({
                       return;
                     }
                     if (parsed.readReceipt) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 read receipt spoofing attempt");
+                        return;
+                      }
                       applyIncomingReceiptRef.current?.("read", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
                       return;
                     }
                     if (parsed.deliveryReceipt) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 delivery receipt spoofing attempt");
+                        return;
+                      }
                       applyIncomingReceiptRef.current?.("delivered_peer", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
                       return;
                     }
@@ -1063,6 +1079,10 @@ export default function SekurexMessenger({
                   const parsed = JSON.parse(recoveredText);
                   if (parsed && typeof parsed === "object") {
                     if (parsed.callSignal) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 call signal spoofing attempt");
+                        continue;
+                      }
                       handleIncomingCallSignal(
                         parsed.callSignal,
                         parsed.senderId,
@@ -1072,6 +1092,10 @@ export default function SekurexMessenger({
                       continue;
                     }
                     if (parsed.profileUpdate) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 profile update spoofing attempt");
+                        continue;
+                      }
                       applyIncomingProfileUpdate(
                         parsed.senderId,
                         incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
@@ -1082,10 +1106,18 @@ export default function SekurexMessenger({
                       continue;
                     }
                     if (parsed.readReceipt) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 read receipt spoofing attempt");
+                        continue;
+                      }
                       applyIncomingReceiptRef.current?.("read", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.readReceipt.msgIds);
                       continue;
                     }
                     if (parsed.deliveryReceipt) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 delivery receipt spoofing attempt");
+                        continue;
+                      }
                       applyIncomingReceiptRef.current?.("delivered_peer", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
                       continue;
                     }
@@ -1395,24 +1427,23 @@ export default function SekurexMessenger({
           publicKeyBytes: base64ToBuffer(peerPkB64)
         };
         const peerKeyHex = bufferToHex(recipientTarget.publicKeyBytes);
-        let encrypted;
-        if (currentUser?.privateKeyBytes && myPublicKeyHex) {
-          const existingRatchet = getPeerRatchetState(peerKeyHex);
-          const drOut = ratchetEncryptMessage(
-            currentUser.privateKeyBytes,
-            myPublicKeyHex,
-            recipientTarget.publicKeyBytes,
-            existingRatchet,
-            payloadJson
-          );
-          encrypted = drOut.envelope;
-          savePeerRatchetState(peerKeyHex, drOut.nextState);
-        } else {
-          encrypted = await clientEncryptMessage(recipientTarget, payloadJson);
-        }
+        if (!currentUser?.privateKeyBytes || !myPublicKeyHex) continue;
+        const existingRatchet = getPeerRatchetState(peerKeyHex);
+        const drOut = ratchetEncryptMessage(
+          currentUser.privateKeyBytes,
+          myPublicKeyHex,
+          recipientTarget.publicKeyBytes,
+          existingRatchet,
+          payloadJson
+        );
+        const encrypted = drOut.envelope;
+        savePeerRatchetState(peerKeyHex, drOut.nextState);
+        // Anti-metadata random jitter (150-650ms) so relay cannot trivially correlate timing
+        await new Promise((r) => setTimeout(r, 150 + Math.floor(Math.random() * 500)));
         const targetQueueId = encrypted.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
         try {
-          await relayPool.depositEnvelope(targetQueueId, encrypted.cipher_blob, 604800);
+          const res = await relayPool.depositEnvelope(targetQueueId, encrypted.cipher_blob, 604800);
+          if (!res?.success) throw new Error("relayPool returned false");
         } catch {
           await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
             method: "POST",
@@ -1469,20 +1500,33 @@ export default function SekurexMessenger({
         timestamp: new Date().toISOString(),
         ...(kind === "read" ? { readReceipt: { msgIds } } : { deliveryReceipt: { msgIds } })
       };
-      const enc = await clientEncryptMessage(recipientTarget, JSON.stringify(payload));
-      const targetQueueId = enc.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
+      const peerKeyHex = bufferToHex(recipientTarget.publicKeyBytes);
+      if (!currentUser?.privateKeyBytes || !myPublicKeyHex) return;
+      const existingRatchet = getPeerRatchetState(peerKeyHex);
+      const drOut = ratchetEncryptMessage(
+        currentUser.privateKeyBytes,
+        myPublicKeyHex,
+        recipientTarget.publicKeyBytes,
+        existingRatchet,
+        JSON.stringify(payload)
+      );
+      const encrypted = drOut.envelope;
+      savePeerRatchetState(peerKeyHex, drOut.nextState);
+      // Anti-metadata random jitter (150-650ms) so relay cannot correlate exact message->read timing
+      await new Promise((r) => setTimeout(r, 150 + Math.floor(Math.random() * 500)));
+      const targetQueueId = encrypted.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
       try {
-        const res = await relayPool.depositEnvelope(targetQueueId, enc.cipher_blob, 86400);
+        const res = await relayPool.depositEnvelope(targetQueueId, encrypted.cipher_blob, 86400);
         if (!res?.success) throw new Error("relayPool returned false");
       } catch {
         await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ queue_id: targetQueueId, cipher_blob: enc.cipher_blob, ttl: 86400 })
+          body: JSON.stringify({ queue_id: targetQueueId, cipher_blob: encrypted.cipher_blob, ttl: 86400 })
         });
       }
     } catch {}
-  }, [defaultSovereignId, myQueueId, myPublicKeyHex, findMatchingSession]);
+  }, [currentUser, defaultSovereignId, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
 
   // Keep live refs synced for WebSocket & HTTP poll handlers
   useEffect(() => {
@@ -1935,7 +1979,18 @@ export default function SekurexMessenger({
         timestamp: new Date().toISOString(),
         ...payload
       };
-      const enc = await clientEncryptMessage(recipientTarget, JSON.stringify(body));
+      if (!currentUser?.privateKeyBytes || !myPublicKeyHex) return;
+      const peerKeyHex = bufferToHex(recipientTarget.publicKeyBytes);
+      const existingRatchet = getPeerRatchetState(peerKeyHex);
+      const drOut = ratchetEncryptMessage(
+        currentUser.privateKeyBytes,
+        myPublicKeyHex,
+        recipientTarget.publicKeyBytes,
+        existingRatchet,
+        JSON.stringify(body)
+      );
+      const enc = drOut.envelope;
+      savePeerRatchetState(peerKeyHex, drOut.nextState);
       const targetQueueId = enc.queue_id || deriveQueueId(recipientTarget.publicKeyBytes);
       try {
         const res = await relayPool.depositEnvelope(targetQueueId, enc.cipher_blob, 120);
@@ -3047,6 +3102,8 @@ export default function SekurexMessenger({
       sovereignId: sovereignKey,
       publicKeyBase64: peerPkBase64,
       publicKeyHex: sovereignKey,
+      pinnedPublicKeyHex: sovereignKey,
+      keyChanged: false,
       isVerified: true,
       isPinned: false,
       lastMessage: "End-to-end encrypted session ready",
@@ -3071,17 +3128,39 @@ export default function SekurexMessenger({
         const resolvedName = candidateName
           ? (explicitName || isPlaceholderPeerName(existing.name) ? candidateName : existing.name)
           : existing.name;
+        const pinned = existing.pinnedPublicKeyHex || existing.publicKeyHex || "";
+        const didKeyChange = Boolean(pinned && pinned.toLowerCase() !== sovereignKey.toLowerCase());
         const updated = {
           ...existing,
           name: resolvedName,
           avatarLetter: resolvedName.charAt(0).toUpperCase(),
           publicKeyBase64: peerPkBase64,
           publicKeyHex: sovereignKey,
-          isVerified: true
+          pinnedPublicKeyHex: pinned || sovereignKey,
+          previousPublicKeyHex: didKeyChange ? pinned : existing.previousPublicKeyHex,
+          keyChanged: didKeyChange ? true : Boolean(existing.keyChanged),
+          safetyNumbers: deriveSafetyNumber(
+            currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+            sovereignKey
+          ),
+          isVerified: didKeyChange ? false : true
         };
         return [updated, ...prev.filter((s) => s.id !== existing.id)];
       }
-      return [newSession, ...prev];
+      // Decentralized key-change check: if an existing contact shares the exact same non-placeholder name
+      // but presents a different public key, flag a safety-number-changed warning on the new session.
+      const sameNamePeer = peerName && !isPlaceholderPeerName(peerName)
+        ? prev.find((s) => !s.isGroup && (s.name || "").toLowerCase() === peerName.toLowerCase() && (s.publicKeyHex || "").toLowerCase() !== sovereignKey.toLowerCase())
+        : null;
+      const flaggedSession = sameNamePeer
+        ? {
+            ...newSession,
+            keyChanged: true,
+            previousPublicKeyHex: sameNamePeer.publicKeyHex || "",
+            isVerified: false
+          }
+        : newSession;
+      return [flaggedSession, ...prev];
     });
     setActiveSessionId(newSession.id);
     setIsMobileChatOpen(true);
@@ -4326,6 +4405,53 @@ export default function SekurexMessenger({
             )}
           </div>
         </header>
+
+        {/* Decentralized Safety Number / Key-Change Warning (Signal/WhatsApp style) */}
+        {activeSession?.keyChanged && (
+          <div
+            style={{
+              padding: "9px 14px",
+              background: "rgba(245, 158, 11, 0.12)",
+              borderBottom: "1px solid rgba(245, 158, 11, 0.35)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "10px",
+              flexShrink: 0
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, fontSize: "12px", color: "#fcd34d" }}>
+              <ShieldAlert size={16} color="#f59e0b" style={{ flexShrink: 0 }} />
+              <span style={{ lineHeight: 1.3 }}>
+                Safety number for <strong>{activeSession.name}</strong> changed. Verify before trusting.
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setShowVerifyModal(true)}
+                style={{ background: "rgba(245, 158, 11, 0.22)", border: "1px solid rgba(245, 158, 11, 0.5)", color: "#fde68a", borderRadius: "7px", padding: "4px 9px", fontSize: "11px", fontWeight: "700", cursor: "pointer" }}
+              >
+                Verify
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSessions((prev) =>
+                    prev.map((s) =>
+                      s.id === activeSession.id
+                        ? { ...s, keyChanged: false, pinnedPublicKeyHex: s.publicKeyHex, isVerified: true }
+                        : s
+                    )
+                  );
+                }}
+                style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.16)", color: "#cbd5e1", borderRadius: "7px", padding: "4px 8px", fontSize: "11px", fontWeight: "600", cursor: "pointer" }}
+              >
+                Accept
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* In-Chat Search Bar Drawer (Slide Down) */}
         {inChatSearchOpen && (

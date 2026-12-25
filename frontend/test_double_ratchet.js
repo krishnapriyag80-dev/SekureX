@@ -16,6 +16,10 @@ import {
   getRatchetSummary,
   encryptRatchetMapAtRest,
   decryptRatchetMapAtRest,
+  padPlaintextBytes,
+  unpadPlaintextBytes,
+  encryptMessagesAtRest,
+  decryptMessagesAtRest,
 } from "./src/crypto/doubleRatchet.js";
 
 let passed = 0;
@@ -191,6 +195,49 @@ assertThrows(
 const aliceFreshBoot = ratchetEncryptMessage(alice.privateKeyBytes, alice.publicKeyBytes, bob.publicKeyBytes, null, "Alice reinstalled!");
 const bobResynced = ratchetDecryptMessage(bob.privateKeyBytes, bob.publicKeyBytes, bobState, aliceFreshBoot.envelope);
 assert(bobResynced.plaintext === "Alice reinstalled!" && bobResynced.resynced === true, "Brand-new post-reinstall bootstrap resyncs safely");
+
+console.log("\n=== 11. Signal-Style Block-Bucket Message Padding ===");
+const padShort = padPlaintextBytes(new TextEncoder().encode("Hi"));
+const padMed = padPlaintextBytes(new TextEncoder().encode("A".repeat(180)));
+const padLarge = padPlaintextBytes(new TextEncoder().encode("B".repeat(300)));
+assert(padShort.length === 256 && padMed.length === 256, "Short and 180-byte messages pad to identical 256-byte bucket");
+assert(padLarge.length === 512, "300-byte message pads cleanly to 512-byte bucket");
+assert(new TextDecoder().decode(unpadPlaintextBytes(padShort)) === "Hi", "Unpad restores exact short plaintext");
+assert(new TextDecoder().decode(unpadPlaintextBytes(padLarge)) === "B".repeat(300), "Unpad restores exact 300-byte plaintext");
+const legacyRaw = new TextEncoder().encode("Legacy unpadded text");
+assert(new TextDecoder().decode(unpadPlaintextBytes(legacyRaw)) === "Legacy unpadded text", "Legacy unpadded bytes remain compatible");
+
+const ctShort = ratchetEncryptMessage(alice.privateKeyBytes, alice.publicKeyBytes, bob.publicKeyBytes, null, "Hi");
+const ctMed = ratchetEncryptMessage(alice.privateKeyBytes, alice.publicKeyBytes, bob.publicKeyBytes, null, "X".repeat(180));
+assert(
+  base64ToBuffer(ctShort.envelope.payload_ciphertext).length === base64ToBuffer(ctMed.envelope.payload_ciphertext).length,
+  "Relay ciphertext byte length is identical for 'Hi' vs 180-char message (traffic-analysis resistance)"
+);
+
+console.log("\n=== 12. AES-256-GCM Encrypted Chat History at Rest ===");
+const sampleHistory = { peer_bob: [{ id: "m1", text: "Top secret meeting at 5pm", isOutgoing: true }] };
+const encHistory = encryptMessagesAtRest(sampleHistory, alice.privateKeyBytes);
+assert(encHistory.format === "sekurex-msg-store-v1-aes256gcm", "Chat history uses AES-256-GCM envelope");
+assert(!JSON.stringify(encHistory).includes("Top secret meeting"), "Plaintext chat message is NOT readable at rest");
+const decHistory = decryptMessagesAtRest(encHistory, alice.privateKeyBytes);
+assert(decHistory.peer_bob[0].text === "Top secret meeting at 5pm", "Owner private key decrypts stored chat history cleanly");
+assertThrows(
+  () => decryptMessagesAtRest(encHistory, eve.privateKeyBytes),
+  "Wrong private key cannot decrypt stored chat history"
+);
+
+console.log("\n=== 13. Authenticated v3 Control Envelopes (Receipt & Call Spoofing Protection) ===");
+const v3Receipt = ratchetEncryptMessage(alice.privateKeyBytes, alice.publicKeyBytes, bob.publicKeyBytes, null, JSON.stringify({ readReceipt: { msgIds: ["m1"] } }));
+const bobParsedReceipt = ratchetDecryptMessage(bob.privateKeyBytes, bob.publicKeyBytes, bobState, v3Receipt.envelope);
+assert(bobParsedReceipt.authenticated === true && JSON.parse(bobParsedReceipt.plaintext).readReceipt.msgIds[0] === "m1", "Bob accepts authenticated v3 read receipt from Alice");
+const eveSpoofReceipt = ratchetEncryptMessage(eve.privateKeyBytes, eve.publicKeyBytes, bob.publicKeyBytes, null, JSON.stringify({ readReceipt: { msgIds: ["m1"] } }));
+const spoofRJson = JSON.parse(new TextDecoder().decode(base64ToBuffer(eveSpoofReceipt.envelope.cipher_blob)));
+spoofRJson.sender_pub = alice.publicKeyHex;
+const spoofREnv = { ...eveSpoofReceipt.envelope, cipher_blob: bufferToBase64(new TextEncoder().encode(JSON.stringify(spoofRJson))) };
+assertThrows(
+  () => ratchetDecryptMessage(bob.privateKeyBytes, bob.publicKeyBytes, bobState, spoofREnv),
+  "Spoofed read receipt claiming Alice identity is strictly rejected"
+);
 
 console.log(`\n================================================================`);
 console.log(`  ALL ${passed} DOUBLE RATCHET v3 SECURITY TESTS PASSED (100%)!`);
