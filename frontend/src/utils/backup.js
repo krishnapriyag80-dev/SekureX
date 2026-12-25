@@ -9,6 +9,7 @@ import {
   fillRandomBytes,
   getSubtleCrypto
 } from "../crypto/cryptoEngine";
+import { loadMessagesPersistent, saveMessagesPersistent } from "./messageStore";
 
 const PROFILES_KEY = "sekurex_sovereign_profiles";
 
@@ -60,13 +61,14 @@ export async function exportEncryptedBackup(currentUser, password) {
     throw new Error("Could not find local profile vault to back up.");
   }
 
+  const storedMessages = await loadMessagesPersistent(sid);
   const payload = {
     version: "sekurex-backup-v1",
     exportedAt: new Date().toISOString(),
     sovereignId: sid,
     profile,
     sessions: JSON.parse(localStorage.getItem(`sekurex_sessions_${sid}`) || "[]"),
-    messages: JSON.parse(localStorage.getItem(`sekurex_messages_${sid}`) || "{}"),
+    messages: storedMessages || {},
     ratchetRaw: localStorage.getItem(`sekurex_ratchet_${sid}`) || ""
   };
 
@@ -158,9 +160,9 @@ export async function importEncryptedBackup(fileText, password) {
   );
   localStorage.setItem(PROFILES_KEY, JSON.stringify([prof, ...filtered]));
 
-  // Restore contacts, chat history, and encrypted ratchet state
+  // Restore contacts, chat history (IndexedDB + small localStorage mirror), and encrypted ratchet state
   localStorage.setItem(`sekurex_sessions_${sid}`, JSON.stringify(payload.sessions || []));
-  localStorage.setItem(`sekurex_messages_${sid}`, JSON.stringify(payload.messages || {}));
+  await saveMessagesPersistent(sid, payload.messages || {});
   if (payload.ratchetRaw) {
     localStorage.setItem(`sekurex_ratchet_${sid}`, payload.ratchetRaw);
   }

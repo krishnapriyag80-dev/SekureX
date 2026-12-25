@@ -302,6 +302,24 @@ def blind_count(queue_id: str) -> Dict[str, Any]:
 
 
 @app.get(
+    "/api/v2/blind/online/{queue_id}",
+    summary="Check whether a blind queue has an active WebSocket connection",
+)
+def blind_online(queue_id: str) -> Dict[str, Any]:
+    """
+    Returns ONLY whether an active WebSocket is connected for queue_id.
+    Zero user names, zero IP logging, zero message content.
+    """
+    clean_qid = queue_id.strip().lower()
+    if not QUEUE_ID_REGEX.match(clean_qid):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="queue_id must be 8-128 lowercase hexadecimal characters.",
+        )
+    return {"queue_id": clean_qid, "online": manager.is_queue_active(clean_qid)}
+
+
+@app.get(
     "/api/v2/blind/fetch/{queue_id}",
     response_model=BlindFetchOut,
     summary="Burn-on-Fetch: Query & Atomically Purge Envelopes",

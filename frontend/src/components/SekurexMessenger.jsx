@@ -62,7 +62,8 @@ import {
   LogOut
 } from "lucide-react";
 import { copyTextReliable } from "../utils/clipboard";
-import { saveTextFileReliable } from "../utils/fileSave";
+import { saveTextFileReliable, saveBase64FileReliable } from "../utils/fileSave";
+import { loadMessagesPersistent, saveMessagesPersistent } from "../utils/messageStore";
 import { exportEncryptedBackup } from "../utils/backup";
 import {
   isBiometricAvailable,
@@ -407,7 +408,7 @@ export default function SekurexMessenger({
   // Active session object (null if no contacts added yet)
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0] || null;
 
-  // Conversations dictionary
+  // Conversations dictionary (hydrated from IndexedDB so photos/videos never hit the 5 MB localStorage cap)
   const [messagesBySession, setMessagesBySession] = useState(() => {
     try {
       const stored = localStorage.getItem(`sekurex_messages_${defaultSovereignId}`);
@@ -415,8 +416,24 @@ export default function SekurexMessenger({
     } catch {}
     return {};
   });
+  const hasLoadedMessagesRef = useRef(false);
 
-  // Persist sessions and messages in localStorage
+  useEffect(() => {
+    let cancelled = false;
+    loadMessagesPersistent(defaultSovereignId)
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded && typeof loaded === "object" && Object.keys(loaded).length > 0) {
+          setMessagesBySession((prev) => ({ ...loaded, ...prev }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) hasLoadedMessagesRef.current = true;
+      });
+    return () => { cancelled = true; };
+  }, [defaultSovereignId]);
+
+  // Persist sessions and messages (IndexedDB holds hundreds of MBs/GBs without silent loss)
   useEffect(() => {
     try {
       localStorage.setItem(`sekurex_sessions_${defaultSovereignId}`, JSON.stringify(sessions));
@@ -424,9 +441,8 @@ export default function SekurexMessenger({
   }, [sessions, defaultSovereignId]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(`sekurex_messages_${defaultSovereignId}`, JSON.stringify(messagesBySession));
-    } catch {}
+    if (!hasLoadedMessagesRef.current) return;
+    saveMessagesPersistent(defaultSovereignId, messagesBySession);
   }, [messagesBySession, defaultSovereignId]);
 
   // Auto-heal / repair corrupted ciphertexts from previous sessions or legacy fallback
@@ -564,7 +580,11 @@ export default function SekurexMessenger({
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [newChatType, setNewChatType] = useState("direct"); // "direct" | "group"
   const [inspectingMessage, setInspectingMessage] = useState(null);
-  const [activeCall, setActiveCall] = useState(null); // null | { type: "voice" | "video", peer: activeSession, duration: 0, isMuted: false, isVideoOff: false, isConnected: false }
+  const [activeCall, setActiveCall] = useState(null); // null | { type: "voice" | "video", peer: activeSession, duration: 0, isMuted: false, isVideoOff: false, isConnected: false, callMode: "ringing" | "calling" }
+  const activeCallRef = useRef(null);
+  useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
+  const callTimeoutRef = useRef(null);
+  const [peerOnline, setPeerOnline] = useState(null); // null | true | false
   const [incomingCall, setIncomingCall] = useState(null); // null | { callerId, callerName, callType, sdp }
   const [cameraFacing, setCameraFacing] = useState("user"); // "user" | "environment"
   const [isFlippingCamera, setIsFlippingCamera] = useState(false);
@@ -644,6 +664,7 @@ export default function SekurexMessenger({
   const processedEnvelopesRef = useRef(new Set());
   const videoRef = useRef(null);
   const qrImageInputRef = useRef(null);
+  const qrGalleryInputRef = useRef(null);
   const chatScrollRef = useRef(null);
 
   // Zero-Identity Blind Relay: the server does not maintain a directory of users/keys.
@@ -656,6 +677,43 @@ export default function SekurexMessenger({
   useEffect(() => {
     fetchNetworkPeers();
   }, [defaultSovereignId]);
+
+  // Live blind online/offline presence check for active chat (zero identity, zero IP)
+  const checkPeerOnline = useCallback(async (peer) => {
+    if (!peer || peer.isGroup) return null;
+    try {
+      let peerPkB64 = peer.publicKeyBase64;
+      if (!peerPkB64 && peer.publicKeyHex?.length === 64) {
+        peerPkB64 = bufferToBase64(hexToBuffer(peer.publicKeyHex));
+      }
+      if (!peerPkB64) return null;
+      const qid = deriveQueueId(base64ToBuffer(peerPkB64));
+      const res = await fetch(`${getBaseUrl()}/api/v2/blind/online/${qid}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Boolean(data.online);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeSession || activeSession.isGroup) {
+      setPeerOnline(null);
+      return;
+    }
+    let cancelled = false;
+    const probe = async () => {
+      const online = await checkPeerOnline(activeSession);
+      if (!cancelled) setPeerOnline(online);
+    };
+    probe();
+    const timer = setInterval(probe, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeSession?.id, activeSession?.publicKeyHex, activeSession?.publicKeyBase64, activeSession?.isGroup, checkPeerOnline]);
 
   // Register blind queue ID with native Android background notification poller
   useEffect(() => {
@@ -722,6 +780,7 @@ export default function SekurexMessenger({
             let incomingSenderName = null;
             let incomingSenderPublicKeyHex = null;
             let incomingRemoteMsgId = null;
+            let incomingReplyTo = null;
             let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
@@ -761,6 +820,13 @@ export default function SekurexMessenger({
                       return;
                     }
                     if (parsed.msgId) incomingRemoteMsgId = parsed.msgId;
+                    if (parsed.replyTo && typeof parsed.replyTo === "object") {
+                      incomingReplyTo = {
+                        id: parsed.replyTo.id || null,
+                        sender: parsed.replyTo.sender === "me" ? (parsed.senderName || "Peer") : "me",
+                        text: String(parsed.replyTo.text || "").slice(0, 140)
+                      };
+                    }
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
                     const claimedKeyWs = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
                     if (!decMeta.authenticated && claimedKeyWs && ratchetMapRef.current[claimedKeyWs]) {
@@ -815,6 +881,7 @@ export default function SekurexMessenger({
               text: recoveredText,
               time: timeStr,
               status: "delivered",
+              replyTo: incomingReplyTo,
               attachment: incomingAttachment,
               voiceNote: incomingVoiceNote,
               burnTimer: null,
@@ -983,6 +1050,7 @@ export default function SekurexMessenger({
             let incomingSenderName = null;
             let incomingSenderPublicKeyHex = null;
             let incomingRemoteMsgIdPoll = null;
+            let incomingReplyToPoll = null;
             let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
@@ -1022,6 +1090,13 @@ export default function SekurexMessenger({
                       continue;
                     }
                     if (parsed.msgId) incomingRemoteMsgIdPoll = parsed.msgId;
+                    if (parsed.replyTo && typeof parsed.replyTo === "object") {
+                      incomingReplyToPoll = {
+                        id: parsed.replyTo.id || null,
+                        sender: parsed.replyTo.sender === "me" ? (parsed.senderName || "Peer") : "me",
+                        text: String(parsed.replyTo.text || "").slice(0, 140)
+                      };
+                    }
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
                     const claimedKeyPoll = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
                     if (!decMeta.authenticated && claimedKeyPoll && ratchetMapRef.current[claimedKeyPoll]) {
@@ -1076,6 +1151,7 @@ export default function SekurexMessenger({
               text: recoveredText,
               time: timeStr,
               status: "delivered",
+              replyTo: incomingReplyToPoll,
               attachment: incomingAttachment,
               voiceNote: incomingVoiceNote,
               burnTimer: null,
@@ -1916,14 +1992,28 @@ export default function SekurexMessenger({
       setCameraFacing("user");
 
       const currentPeer = { ...activeSession };
+      const isPeerLive = await checkPeerOnline(currentPeer);
+      setPeerOnline(isPeerLive);
+      const initialCallMode = isPeerLive === true ? "ringing" : "calling";
+
       setActiveCall({
         type,
         peer: currentPeer,
         duration: 0,
         isMuted: false,
         isVideoOff: type === "voice",
-        isConnected: false
+        isConnected: false,
+        callMode: initialCallMode,
+        statusNote: ""
       });
+
+      // Auto-cancel unanswered call after 35s and leave a missed call alert in chat
+      if (callTimeoutRef.current) clearTimeout(callTimeoutRef.current);
+      callTimeoutRef.current = setTimeout(() => {
+        if (activeCallRef.current && !activeCallRef.current.isConnected) {
+          handleEndCall(true, true);
+        }
+      }, 35000);
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
       peerConnectionRef.current = pc;
@@ -2088,7 +2178,7 @@ export default function SekurexMessenger({
     }
   };
 
-  // Decline Incoming Call
+  // Decline Incoming Call (also log missed/declined call locally)
   const handleDeclineIncomingCall = () => {
     if (incomingCall) {
       const matchedCaller = findMatchingSession(
@@ -2107,14 +2197,34 @@ export default function SekurexMessenger({
           publicKeyBase64: matchedCaller?.publicKeyBase64 || (callerPubHex ? bufferToBase64(hexToBuffer(callerPubHex)) : null)
         }
       );
+      if (matchedCaller) {
+        const label = incomingCall.callType === "voice" ? "📞 Declined voice call" : "📞 Declined video call";
+        const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        setMessagesBySession((prev) => ({
+          ...prev,
+          [matchedCaller.id]: [
+            ...(prev[matchedCaller.id] || []),
+            { id: `call-${Date.now()}`, sender: incomingCall.callerId || "peer", isOutgoing: false, text: label, time: timeStr, status: "delivered", reactions: [] }
+          ]
+        }));
+      }
     }
     setIncomingCall(null);
   };
 
-  // End Active Call
-  const handleEndCall = (notifyPeer = true) => {
-    if (notifyPeer !== false && activeCall?.peer) {
-      sendCallEnvelope({ callSignal: { action: "end" } }, activeCall.peer);
+  // End Active Call (send encrypted missed call alert when cancelled before answering)
+  const handleEndCall = (notifyPeer = true, sendMissedAlert = false) => {
+    if (callTimeoutRef.current) {
+      clearTimeout(callTimeoutRef.current);
+      callTimeoutRef.current = null;
+    }
+    const callSnap = activeCallRef.current || activeCall;
+    if (notifyPeer !== false && callSnap?.peer) {
+      sendCallEnvelope({ callSignal: { action: "end" } }, callSnap.peer);
+      if (sendMissedAlert || (!callSnap.isConnected && callSnap.callMode)) {
+        const missedLabel = callSnap.type === "voice" ? "📞 Missed voice call" : "📞 Missed video call";
+        handleSendMessage({ text: missedLabel }, callSnap.peer);
+      }
     }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => track.stop());
@@ -2309,21 +2419,22 @@ export default function SekurexMessenger({
     }
   };
 
-  // Send Message (Text / Image / File / Audio) - Instant Optimistic UI + Async Background Pipeline
-  const handleSendMessage = (payloadOverride = null) => {
-    if (!activeSession) return;
+  // Send Message (Text / Image / Video / Audio / File) - Instant Optimistic UI + Async Background Pipeline
+  const handleSendMessage = (payloadOverride = null, targetSessionOverride = null) => {
+    const currentSessionObj = targetSessionOverride || activeSession;
+    if (!currentSessionObj) return;
     const textToSend = payloadOverride ? payloadOverride.text : inputText.trim();
     if (!textToSend && !payloadOverride) return;
 
     if (!payloadOverride) setInputText("");
-    const replySnapshot = replyingTo;
-    setReplyingTo(null);
+    const replySnapshot = payloadOverride ? null : replyingTo;
+    if (!payloadOverride) setReplyingTo(null);
 
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const msgId = `msg-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-    const currentSessionId = activeSession.id;
-    const currentSession = { ...activeSession };
+    const currentSessionId = currentSessionObj.id;
+    const currentSession = { ...currentSessionObj };
 
     // 1. Instantly construct optimistic message bubble
     const optimisticMsg = {
@@ -2453,6 +2564,7 @@ export default function SekurexMessenger({
           senderId: defaultSovereignId,
           senderName: currentUser?.name || currentUser?.alias || "Peer",
           senderPublicKeyHex: currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : null),
+          ...(replySnapshot ? { replyTo: { id: replySnapshot.id, sender: replySnapshot.sender, text: replySnapshot.text } } : {}),
           ...(shouldAttachAvatar ? { senderAvatar: myAvatar } : {}),
           attachment: payloadOverride?.attachment || null,
           voiceNote: payloadOverride?.voiceNote || null,
@@ -2635,15 +2747,24 @@ export default function SekurexMessenger({
         };
         reader.readAsDataURL(file);
       } else {
+        // Relay hard limit is 10 MB Base64 (~7 MB raw binary file)
+        if (file.size > 7 * 1024 * 1024) {
+          alert(`"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max video/audio/file size is 7 MB on the blind relay.`);
+          return;
+        }
+        const isVideo = file.type.startsWith("video/");
+        const isAudio = file.type.startsWith("audio/");
         const reader = new FileReader();
         reader.onload = () => {
           handleSendMessage({
-            text: `📎 File: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`,
+            text: isVideo || isAudio ? "" : `📎 File: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`,
             attachment: {
               name: file.name,
               size: file.size,
               type: file.type || "application/octet-stream",
               isImage: false,
+              isVideo,
+              isAudio,
               url: reader.result
             }
           });
@@ -2706,31 +2827,19 @@ export default function SekurexMessenger({
     }
   };
 
-  // Universal File Downloader
+  // Universal File Downloader (native Android Downloads saver for videos, audio, PDFs, photos)
   const handleDownloadAttachment = (attachment, e) => {
     if (e) e.stopPropagation();
-    try {
-      if (!attachment || !attachment.url) return;
-      let blobUrl = attachment.url;
-      let isBlob = false;
-      if (attachment.url.startsWith("data:")) {
-        const blob = dataUrlToBlob(attachment.url, attachment.type);
-        if (blob) {
-          blobUrl = URL.createObjectURL(blob);
-          isBlob = true;
-        }
-      }
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = attachment.name || "downloaded-file";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      if (isBlob) {
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
-      }
-    } catch (err) {
-      console.error("Download attachment error:", err);
+    if (!attachment || !attachment.url) return;
+    const res = saveBase64FileReliable(
+      attachment.name || "downloaded-file",
+      attachment.type || "application/octet-stream",
+      attachment.url
+    );
+    if (res.ok && window.SekurexNative?.saveBase64File) {
+      alert(`Saved to ${res.location}`);
+    } else if (!res.ok) {
+      alert("Could not save file: " + (res.error || "Unknown error"));
     }
   };
 
@@ -4006,8 +4115,19 @@ export default function SekurexMessenger({
               <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff", lineHeight: "1.2", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {activeSession.name}
               </div>
-              <div style={{ fontSize: "10.5px", color: "#18c973", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {isMobileScreen ? "Encrypted" : "End-to-end encrypted"}
+              <div style={{ fontSize: "10.5px", color: peerOnline === true ? "#18c973" : "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "flex", alignItems: "center", gap: "5px" }}>
+                {peerOnline === true && (
+                  <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#18c973", display: "inline-block", flexShrink: 0 }} />
+                )}
+                <span>
+                  {activeSession.isGroup
+                    ? `${activeSession.membersCount || 2} members`
+                    : peerOnline === true
+                    ? "Online"
+                    : peerOnline === false
+                    ? "Offline"
+                    : (isMobileScreen ? "Encrypted" : "End-to-end encrypted")}
+                </span>
               </div>
             </div>
           </div>
@@ -4409,8 +4529,48 @@ export default function SekurexMessenger({
                     </div>
                   )}
 
+                  {/* Inline Video Attachment Player (plays right inside chat on Android & Desktop) */}
+                  {msg.attachment && (msg.attachment.isVideo || msg.attachment.type?.startsWith("video/")) && (
+                    <div style={{ marginBottom: "6px", maxWidth: "250px" }} onClick={(e) => e.stopPropagation()}>
+                      <video
+                        src={msg.attachment.url}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        style={{ width: "100%", maxHeight: "260px", borderRadius: "10px", background: "#000", display: "block" }}
+                      />
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "4px", fontSize: "10.5px", color: "#94a3b8" }}>
+                        <span>{(msg.attachment.size / (1024 * 1024)).toFixed(2)} MB</span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDownloadAttachment(msg.attachment, e)}
+                          style={{ background: "transparent", border: "none", color: "#18c973", fontWeight: "600", fontSize: "11px", cursor: "pointer", padding: "2px 4px", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                        >
+                          <Download size={12} /> Save
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Inline Audio File Attachment Player */}
+                  {msg.attachment && (msg.attachment.isAudio || msg.attachment.type?.startsWith("audio/")) && (
+                    <div style={{ marginBottom: "6px", minWidth: "210px", maxWidth: "260px" }} onClick={(e) => e.stopPropagation()}>
+                      <audio src={msg.attachment.url} controls style={{ width: "100%", height: "36px" }} />
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "3px", fontSize: "10.5px", color: "#94a3b8" }}>
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "170px" }}>{msg.attachment.name}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDownloadAttachment(msg.attachment, e)}
+                          style={{ background: "transparent", border: "none", color: "#18c973", fontWeight: "600", fontSize: "11px", cursor: "pointer", padding: "2px 4px" }}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* File / Document Attachment Card */}
-                  {msg.attachment && !msg.attachment.isImage && (
+                  {msg.attachment && !msg.attachment.isImage && !msg.attachment.isVideo && !msg.attachment.isAudio && !msg.attachment.type?.startsWith("video/") && !msg.attachment.type?.startsWith("audio/") && (
                     <div
                       onClick={() => handleOpenAttachment(msg.attachment)}
                       title="Tap to open & view document"
@@ -4711,11 +4871,28 @@ export default function SekurexMessenger({
 
                   {/* Reply Button */}
                   <button
-                    onClick={() => setReplyingTo(msg)}
-                    title="Reply with quote"
-                    style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", padding: "2px" }}
+                    type="button"
+                    onClick={() => {
+                      const snippet =
+                        (msg.text && !/^📷\s*Photo:/i.test(msg.text) ? msg.text : "") ||
+                        (msg.attachment?.isImage ? "📷 Photo" : "") ||
+                        (msg.attachment?.isVideo || msg.attachment?.type?.startsWith("video/") ? "🎬 Video" : "") ||
+                        (msg.attachment?.isAudio || msg.attachment?.type?.startsWith("audio/") ? "🎵 Audio" : "") ||
+                        (msg.voiceNote ? "🎤 Voice note" : "") ||
+                        (msg.attachment?.name ? `📎 ${msg.attachment.name}` : "Message");
+                      setReplyingTo({
+                        id: msg.remoteId || msg.id,
+                        sender: msg.isOutgoing ? "me" : (activeSession?.name || "Peer"),
+                        text: snippet.slice(0, 120)
+                      });
+                      setSelectedMsgId(null);
+                      composerInputRef.current?.focus();
+                    }}
+                    title="Reply to this message"
+                    style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "2px 5px", display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "11px", fontWeight: "600" }}
                   >
                     <Reply size={13} />
+                    <span>Reply</span>
                   </button>
 
                   {/* Inspect Cryptographic Proof */}
@@ -5732,6 +5909,7 @@ export default function SekurexMessenger({
                   </div>
                 )}
 
+                {/* Camera capture input + clean Gallery picker input (no capture attribute!) */}
                 <input
                   type="file"
                   accept="image/*"
@@ -5740,29 +5918,59 @@ export default function SekurexMessenger({
                   onChange={handleQrImageFile}
                   style={{ display: "none" }}
                 />
-                <button
-                  type="button"
-                  onClick={() => qrImageInputRef.current?.click()}
-                  style={{
-                    width: "100%",
-                    background: "#181e29",
-                    border: "1px solid rgba(255, 255, 255, 0.14)",
-                    borderRadius: "10px",
-                    padding: "10px 14px",
-                    color: "#f3f4f6",
-                    fontWeight: "600",
-                    fontSize: "12px",
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: "8px",
-                    marginBottom: "12px"
-                  }}
-                >
-                  <Camera size={15} />
-                  Take Photo / Pick QR Image
-                </button>
+                <input
+                  type="file"
+                  accept="image/*"
+                  ref={qrGalleryInputRef}
+                  onChange={handleQrImageFile}
+                  style={{ display: "none" }}
+                />
+                <div style={{ display: "flex", gap: "8px", marginBottom: "12px" }}>
+                  <button
+                    type="button"
+                    onClick={() => qrImageInputRef.current?.click()}
+                    style={{
+                      flex: 1,
+                      background: "#181e29",
+                      border: "1px solid rgba(255, 255, 255, 0.14)",
+                      borderRadius: "10px",
+                      padding: "10px 10px",
+                      color: "#f3f4f6",
+                      fontWeight: "600",
+                      fontSize: "12px",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px"
+                    }}
+                  >
+                    <Camera size={15} />
+                    Take Photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => qrGalleryInputRef.current?.click()}
+                    style={{
+                      flex: 1,
+                      background: "rgba(24, 201, 115, 0.12)",
+                      border: "1px solid rgba(24, 201, 115, 0.35)",
+                      borderRadius: "10px",
+                      padding: "10px 10px",
+                      color: "#18c973",
+                      fontWeight: "700",
+                      fontSize: "12px",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px"
+                    }}
+                  >
+                    <ImageIcon size={15} />
+                    From Gallery
+                  </button>
+                </div>
 
                 <div style={{ marginTop: "10px" }}>
                   <label style={{ display: "block", fontSize: "11px", color: "#94a3b8", marginBottom: "6px" }}>
@@ -6187,7 +6395,9 @@ export default function SekurexMessenger({
                   ? activeCall.statusNote
                   : activeCall.isConnected
                   ? `Connected: ${formatCallDuration(activeCall.duration)}`
-                  : "Calling & Ringing..."}
+                  : activeCall.callMode === "ringing"
+                  ? "Ringing..."
+                  : "Calling... (not in app)"}
               </div>
             </div>
           )}

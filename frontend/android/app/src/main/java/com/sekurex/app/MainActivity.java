@@ -289,6 +289,50 @@ public class MainActivity extends BridgeActivity {
                 return "ERROR:" + (e.getMessage() != null ? e.getMessage() : "Save failed");
             }
         }
+
+        @JavascriptInterface
+        public String saveBase64File(String filename, String mimeType, String base64Data) {
+            try {
+                String safeName = (filename == null || filename.trim().isEmpty())
+                    ? "sekurex-file"
+                    : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+                String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                    ? "application/octet-stream"
+                    : mimeType;
+                String cleanB64 = base64Data == null ? "" : base64Data;
+                int commaIdx = cleanB64.indexOf(',');
+                if (commaIdx >= 0) cleanB64 = cleanB64.substring(commaIdx + 1);
+                byte[] bytes = android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    ContentResolver resolver = ctx.getContentResolver();
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) return "ERROR: Could not create file in Downloads.";
+                    try (OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out == null) return "ERROR: Could not open output stream.";
+                        out.write(bytes);
+                        out.flush();
+                    }
+                    return "OK:Downloads/" + safeName;
+                } else {
+                    File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) dir = ctx.getFilesDir();
+                    if (!dir.exists()) dir.mkdirs();
+                    File file = new File(dir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(file)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    return "OK:" + file.getAbsolutePath();
+                }
+            } catch (Exception e) {
+                return "ERROR:" + (e.getMessage() != null ? e.getMessage() : "Save failed");
+            }
+        }
     }
 
     private void dispatchBiometricResult(String callbackId, boolean success, String errorMsg) {

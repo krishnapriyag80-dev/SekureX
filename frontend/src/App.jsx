@@ -45,7 +45,8 @@ export default function App() {
     return () => window.removeEventListener("beforeinstallprompt", handlePrompt);
   }, []);
 
-  // Check if user already registered on this device
+  // Always open on Create Account first (with Log in at the bottom), per user preference.
+  // Cache any existing profile so Log in works seamlessly when tapped.
   useEffect(() => {
     try {
       const stored = localStorage.getItem("sekurex_sovereign_profiles");
@@ -53,8 +54,6 @@ export default function App() {
         const parsed = JSON.parse(stored);
         if (parsed && parsed.length > 0) {
           setRegisteredProfile(parsed[0]);
-          setAuthState("login");
-          return;
         }
       }
     } catch {}
