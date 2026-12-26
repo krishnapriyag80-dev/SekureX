@@ -243,14 +243,16 @@ export default function KeyRegistryView({
           <button type="submit" disabled={isQuerying} style={styles.queryBtn}>
             {isQuerying ? "Querying..." : "Query Smart Contract"}
           </button>
-          <button
-            type="button"
-            onClick={() => setQueryAddress(blockchainStatus?.account || "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266")}
-            style={{ ...styles.useMyWalletBtn, background: "rgba(0, 240, 255, 0.15)", color: "#00f0ff", borderColor: "rgba(0, 240, 255, 0.3)" }}
-            title="Use the EVM wallet that signed the on-chain transaction"
-          >
-            Use Connected Signer ({blockchainStatus?.account ? blockchainStatus.account.slice(0, 6) + "..." : "0xf39F..."})
-          </button>
+          {blockchainStatus?.account && (
+            <button
+              type="button"
+              onClick={() => setQueryAddress(blockchainStatus.account)}
+              style={{ ...styles.useMyWalletBtn, background: "rgba(0, 240, 255, 0.15)", color: "#00f0ff", borderColor: "rgba(0, 240, 255, 0.3)" }}
+              title="Use the EVM wallet that signed the on-chain transaction"
+            >
+              Use Connected Signer ({blockchainStatus.account.slice(0, 6)}...)
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setQueryAddress(activeUser.wallet)}

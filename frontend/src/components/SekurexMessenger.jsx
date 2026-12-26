@@ -685,15 +685,40 @@ export default function SekurexMessenger({
   const peerConnectionRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
 
-  // Privacy Settings Toggles
-  const [privacySettings, setPrivacySettings] = useState({
-    screenLockPin: false,
-    readReceipts: true,
-    typingIndicators: true,
-    incognitoKeyboard: true,
-    blockLinkPreviews: true,
-    clipboardAutoClear: true
+  // Persisted Privacy Controls (genuinely wired to read receipts, clipboard wipe & biometric lock)
+  const [privacySettings, setPrivacySettings] = useState(() => {
+    try {
+      const saved = localStorage.getItem("sekurex_privacy_settings");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          readReceipts: parsed.readReceipts !== false,
+          clipboardAutoClear: parsed.clipboardAutoClear !== false
+        };
+      }
+    } catch {}
+    return {
+      readReceipts: true,
+      clipboardAutoClear: true
+    };
   });
+  const privacySettingsRef = useRef(privacySettings);
+  useEffect(() => {
+    privacySettingsRef.current = privacySettings;
+    try {
+      localStorage.setItem("sekurex_privacy_settings", JSON.stringify(privacySettings));
+    } catch {}
+  }, [privacySettings]);
+  const clipboardClearTimerRef = useRef(null);
+  const scheduleClipboardAutoClear = useCallback(() => {
+    if (!privacySettingsRef.current?.clipboardAutoClear) return;
+    if (clipboardClearTimerRef.current) clearTimeout(clipboardClearTimerRef.current);
+    clipboardClearTimerRef.current = setTimeout(() => {
+      try {
+        navigator.clipboard?.writeText?.("").catch(() => {});
+      } catch {}
+    }, 30000);
+  }, []);
 
   // UI helpers
   const [copyFeedback, setCopyFeedback] = useState("");
@@ -1761,6 +1786,7 @@ export default function SekurexMessenger({
   // Send silent encrypted delivery/read receipt back to peer (no visible bubble)
   const sendSilentReceipt = useCallback(async (kind, msgIds, peer) => {
     if (!peer || !Array.isArray(msgIds) || msgIds.length === 0) return;
+    if (kind === "read" && privacySettingsRef.current?.readReceipts === false) return;
     try {
       let peerPkB64 = peer.publicKeyBase64;
       if (!peerPkB64 && peer.publicKeyHex?.length === 64) {
@@ -2023,6 +2049,7 @@ export default function SekurexMessenger({
     const skHex = currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : "");
     if (!skHex) return;
     await copyTextReliable(skHex);
+    scheduleClipboardAutoClear();
     markBackupAcknowledged();
     setRecoveryCopied(true);
     setTimeout(() => setRecoveryCopied(false), 2000);
@@ -2283,6 +2310,7 @@ export default function SekurexMessenger({
   const handleCopyId = async () => {
     const valueToCopy = currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : defaultSovereignId);
     const ok = await copyTextReliable(valueToCopy);
+    if (ok) scheduleClipboardAutoClear();
     setCopyFeedback(ok ? "Copied Session ID!" : "Copy unavailable");
     setTimeout(() => setCopyFeedback(""), 2500);
   };
@@ -6325,71 +6353,79 @@ export default function SekurexMessenger({
 
             {/* Tab Body */}
             <div style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
-              {/* TAB 1: PRIVACY CONTROLS */}
+              {/* TAB 1: PRIVACY CONTROLS (100% real, persisted settings — zero fake toggles) */}
               {vaultActiveTab === "privacy" && (
                 <div>
                   <h3 style={{ fontSize: "15px", fontWeight: "700", marginBottom: "16px" }}>
                     Device & App Privacy Hardening
                   </h3>
                   <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                    {[
-                      {
-                        key: "screenLockPin",
-                        title: "Biometric / PIN Screen Lock",
-                        desc: "Require master password or biometric verification when switching back to Sekurex."
-                      },
-                      {
-                        key: "readReceipts",
-                        title: "Send Read Receipts",
-                        desc: "Display checkmarks when you open and read messages from peers."
-                      },
-                      {
-                        key: "typingIndicators",
-                        title: "Typing Indicators",
-                        desc: "Let contacts know when you are actively composing a reply."
-                      },
-                      {
-                        key: "incognitoKeyboard",
-                        title: "Incognito Keyboard Protection",
-                        desc: "Instruct operating system keyboards not to save typed cryptographic keys or text."
-                      },
-                      {
-                        key: "blockLinkPreviews",
-                        title: "Disable Link Previews",
-                        desc: "Block automated link scrapers from leaking your IP address to third-party web servers."
-                      },
-                      {
-                        key: "clipboardAutoClear",
-                        title: "Clipboard Auto-Clear (30s)",
-                        desc: "Purge copied Sovereign IDs and public keys from your system clipboard after 30 seconds."
-                      }
-                    ].map((item) => (
-                      <div
-                        key={item.key}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          background: "#0d1624",
-                          border: "1px solid rgba(255, 255, 255, 0.06)",
-                          borderRadius: "12px",
-                          padding: "14px 18px"
-                        }}
-                      >
-                        <div style={{ maxWidth: "80%" }}>
-                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff" }}>{item.title}</div>
-                          <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "2px" }}>{item.desc}</div>
+                    {/* 1. Send Read Receipts (live & persisted) */}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#0d1624", border: "1px solid rgba(255, 255, 255, 0.06)", borderRadius: "12px", padding: "14px 18px" }}>
+                      <div style={{ maxWidth: "80%" }}>
+                        <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff" }}>Send Read Receipts</div>
+                        <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "2px" }}>
+                          When off, peers only see delivery ticks (not green read ticks) when you open their messages.
                         </div>
-                        <input
-                          type="checkbox"
-                          checked={privacySettings[item.key]}
-                          onChange={(e) =>
-                            setPrivacySettings((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                          }
-                          style={{ width: "18px", height: "18px", cursor: "pointer", accentColor: "#18c973" }}
-                        />
                       </div>
-                    ))}
+                      <input
+                        type="checkbox"
+                        checked={privacySettings.readReceipts}
+                        onChange={(e) => setPrivacySettings((prev) => ({ ...prev, readReceipts: e.target.checked }))}
+                        style={{ width: "18px", height: "18px", cursor: "pointer", accentColor: "#18c973" }}
+                      />
+                    </div>
+
+                    {/* 2. Clipboard Auto-Clear (30s) (live & persisted) */}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#0d1624", border: "1px solid rgba(255, 255, 255, 0.06)", borderRadius: "12px", padding: "14px 18px" }}>
+                      <div style={{ maxWidth: "80%" }}>
+                        <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff" }}>Clipboard Auto-Clear (30s)</div>
+                        <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "2px" }}>
+                          Automatically clears your clipboard 30 seconds after copying your Recovery Key or Session ID.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={privacySettings.clipboardAutoClear}
+                        onChange={(e) => setPrivacySettings((prev) => ({ ...prev, clipboardAutoClear: e.target.checked }))}
+                        style={{ width: "18px", height: "18px", cursor: "pointer", accentColor: "#18c973" }}
+                      />
+                    </div>
+
+                    {/* 3. Fingerprint / Screen Lock (links directly to real Android BiometricPrompt) */}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#0d1624", border: "1px solid rgba(255, 255, 255, 0.06)", borderRadius: "12px", padding: "14px 18px", gap: "12px" }}>
+                      <div style={{ maxWidth: "75%" }}>
+                        <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff" }}>Fingerprint Unlock (Android)</div>
+                        <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "2px" }}>
+                          Unlock with Android BiometricPrompt instead of typing your password every time.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPrivacyVault(false);
+                          setIsAppMenuOpen(true);
+                          setLeftMenuExpanded((p) => ({ ...p, account: true }));
+                          if (!bioEnabled && isBiometricAvailable()) setShowBioSetup(true);
+                        }}
+                        style={{ background: bioEnabled ? "rgba(24,201,115,0.18)" : "rgba(255,255,255,0.08)", border: bioEnabled ? "1px solid rgba(24,201,115,0.45)" : "1px solid rgba(255,255,255,0.14)", color: bioEnabled ? "#18c973" : "#e2e8f0", borderRadius: "8px", padding: "6px 12px", fontSize: "11.5px", fontWeight: "700", cursor: "pointer", flexShrink: 0 }}
+                      >
+                        {!isBiometricAvailable() ? "Android only" : bioEnabled ? "ON • Manage" : "Set up"}
+                      </button>
+                    </div>
+
+                    {/* 4. Link Previews (honestly always disabled — zero scraper exists) */}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#0d1624", border: "1px solid rgba(255, 255, 255, 0.06)", borderRadius: "12px", padding: "14px 18px" }}>
+                      <div style={{ maxWidth: "78%" }}>
+                        <div style={{ fontSize: "14px", fontWeight: "700", color: "#ffffff" }}>Link Previews</div>
+                        <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "2px" }}>
+                          No automatic URL scraper is built in, so third-party websites never see your IP from links.
+                        </div>
+                      </div>
+                      <span style={{ fontSize: "11px", fontWeight: "700", color: "#18c973", background: "rgba(24,201,115,0.14)", border: "1px solid rgba(24,201,115,0.35)", borderRadius: "9999px", padding: "4px 10px", flexShrink: 0 }}>
+                        Always Off
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}
