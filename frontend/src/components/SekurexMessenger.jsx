@@ -598,6 +598,12 @@ export default function SekurexMessenger({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const recordingTimerRef = useRef(null);
   const fileInputRef = useRef(null);
+  const photoCaptureInputRef = useRef(null);
+  const videoCaptureInputRef = useRef(null);
+  const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [swipeReplyOffset, setSwipeReplyOffset] = useState({ msgId: null, x: 0 });
+  const swipeTouchRef = useRef({ msgId: null, startX: 0, startY: 0, locking: null, triggered: false });
+  const [leftMenuExpanded, setLeftMenuExpanded] = useState({ account: false, security: false });
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const audioStreamRef = useRef(null);
@@ -784,9 +790,10 @@ export default function SekurexMessenger({
     } catch {}
   }, [myQueueId, networkVersion]);
 
-  // Keep receipt helpers in live refs so WebSocket/polling closures never go stale
+  // Keep receipt & reaction helpers in live refs so WebSocket/polling closures never go stale
   const applyIncomingReceiptRef = useRef(null);
   const sendSilentReceiptRef = useRef(null);
+  const applyIncomingReactionRef = useRef(null);
 
   // Live Multi-Relay Concurrent WebSocket Streams (< 50ms Delivery) with Independent Auto-Reconnect
   useEffect(() => {
@@ -905,6 +912,18 @@ export default function SekurexMessenger({
                         return;
                       }
                       applyIncomingReceiptRef.current?.("delivered_peer", parsed.senderId || envelope.sender_id, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
+                      return;
+                    }
+                    if (parsed.reactionUpdate) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 reaction spoofing attempt");
+                        return;
+                      }
+                      applyIncomingReactionRef.current?.(
+                        parsed.senderId || envelope.sender_id,
+                        incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
+                        parsed.reactionUpdate
+                      );
                       return;
                     }
                     if (parsed.msgId) incomingRemoteMsgId = parsed.msgId;
@@ -1286,6 +1305,18 @@ export default function SekurexMessenger({
                         continue;
                       }
                       applyIncomingReceiptRef.current?.("delivered_peer", parsed.senderId, incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null, parsed.deliveryReceipt.msgIds);
+                      continue;
+                    }
+                    if (parsed.reactionUpdate) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 reaction spoofing attempt");
+                        continue;
+                      }
+                      applyIncomingReactionRef.current?.(
+                        parsed.senderId,
+                        incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
+                        parsed.reactionUpdate
+                      );
                       continue;
                     }
                     if (parsed.msgId) incomingRemoteMsgIdPoll = parsed.msgId;
@@ -1751,11 +1782,91 @@ export default function SekurexMessenger({
     } catch {}
   }, [currentUser, defaultSovereignId, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
 
+  // Apply incoming authenticated emoji reaction ("smiley") update from peer/group member
+  const applyIncomingReaction = useCallback((senderId, senderPubHex, reactionUpdate) => {
+    if (!reactionUpdate || !reactionUpdate.msgId || !reactionUpdate.emoji) return;
+    const { msgId, emoji, action, groupId } = reactionUpdate;
+    const targetSession = groupId
+      ? sessionsRef.current.find((s) => s.isGroup && s.sovereignId === groupId)
+      : findMatchingSession(sessionsRef.current, senderId, senderPubHex);
+    if (!targetSession) return;
+    setMessagesBySession((prev) => {
+      const list = prev[targetSession.id];
+      if (!list || list.length === 0) return prev;
+      let changed = false;
+      const updated = list.map((m) => {
+        if (m.remoteId !== msgId && m.id !== msgId) return m;
+        const current = Array.isArray(m.reactions) ? m.reactions : [];
+        let next = current;
+        if (action === "remove") {
+          next = current.filter((e) => e !== emoji);
+        } else if (!current.includes(emoji)) {
+          next = [...current, emoji];
+        }
+        if (next.length !== current.length || next.some((v, i) => v !== current[i])) {
+          changed = true;
+          return { ...m, reactions: next };
+        }
+        return m;
+      });
+      return changed ? { ...prev, [targetSession.id]: updated } : prev;
+    });
+  }, []);
+
+  // Send silent encrypted emoji reaction update over Authenticated Double Ratchet v3 (supports 1:1 & group)
+  const sendSilentReaction = useCallback(async (sessionObj, targetMsgId, emoji, action) => {
+    if (!sessionObj || !targetMsgId || !emoji || !currentUser?.privateKeyBytes || !myPublicKeyHex) return;
+    const targets = sessionObj.isGroup
+      ? (sessionObj.members || []).filter((m) => {
+          const mHex = (m?.publicKeyHex || "").toLowerCase();
+          return (mHex.length === 64 || m?.publicKeyBase64) && mHex !== myPublicKeyHex.toLowerCase();
+        })
+      : [sessionObj];
+
+    const payload = {
+      type: "reaction",
+      senderId: defaultSovereignId,
+      senderPublicKeyHex: myPublicKeyHex,
+      timestamp: new Date().toISOString(),
+      reactionUpdate: {
+        msgId: targetMsgId,
+        emoji,
+        action,
+        ...(sessionObj.isGroup ? { groupId: sessionObj.sovereignId } : {})
+      }
+    };
+    const raw = JSON.stringify(payload);
+
+    for (const peer of targets) {
+      try {
+        let peerPkB64 = peer.publicKeyBase64;
+        if (!peerPkB64 && peer.publicKeyHex?.length === 64) {
+          peerPkB64 = bufferToBase64(hexToBuffer(peer.publicKeyHex));
+        }
+        if (!peerPkB64) continue;
+        const peerPkBytes = base64ToBuffer(peerPkB64);
+        const peerKeyHex = bufferToHex(peerPkBytes);
+        const existingRatchet = getPeerRatchetState(peerKeyHex);
+        const drOut = ratchetEncryptMessage(
+          currentUser.privateKeyBytes,
+          myPublicKeyHex,
+          peerPkBytes,
+          existingRatchet,
+          raw
+        );
+        savePeerRatchetState(peerKeyHex, drOut.nextState);
+        const targetQueueId = drOut.envelope.queue_id || deriveQueueId(peerPkBytes);
+        await relayPool.depositEnvelope(targetQueueId, drOut.envelope.cipher_blob, 86400);
+      } catch {}
+    }
+  }, [currentUser, defaultSovereignId, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
+
   // Keep live refs synced for WebSocket & HTTP poll handlers
   useEffect(() => {
     applyIncomingReceiptRef.current = applyIncomingReceipt;
     sendSilentReceiptRef.current = sendSilentReceipt;
-  }, [applyIncomingReceipt, sendSilentReceipt]);
+    applyIncomingReactionRef.current = applyIncomingReaction;
+  }, [applyIncomingReceipt, sendSilentReceipt, applyIncomingReaction]);
 
   // Automatically clear unread & emit read receipts whenever a chat is actively viewed
   useEffect(() => {
@@ -2237,6 +2348,28 @@ export default function SekurexMessenger({
   // Start Voice or Video Call
   const handleStartCall = async (type = "video") => {
     if (!activeSession) return;
+    let currentPeer = { ...activeSession };
+    if (activeSession.isGroup) {
+      const myHexLower = (myPublicKeyHex || "").toLowerCase();
+      const others = (activeSession.members || []).filter((m) => {
+        const mHex = (m?.publicKeyHex || "").toLowerCase();
+        return (mHex.length === 64 || m?.publicKeyBase64) && mHex !== myHexLower;
+      });
+      if (others.length === 1) {
+        const only = others[0];
+        currentPeer = {
+          id: activeSession.id,
+          name: only.name || activeSession.name,
+          isGroup: false,
+          sovereignId: only.id || only.publicKeyHex,
+          publicKeyHex: only.publicKeyHex,
+          publicKeyBase64: only.publicKeyBase64
+        };
+      } else {
+        alert("Group audio/video calls for 3+ people aren't supported on the free P2P relay yet. Call a member directly from their 1:1 chat.");
+        return;
+      }
+    }
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         alert("Camera and microphone require HTTPS or the native Android APK on mobile. Please open SekureX over HTTPS or install the Android APK.");
@@ -2269,7 +2402,6 @@ export default function SekurexMessenger({
       pendingCandidatesRef.current = [];
       setCameraFacing("user");
 
-      const currentPeer = { ...activeSession };
       const isPeerLive = await checkPeerOnline(currentPeer);
       setPeerOnline(isPeerLive);
       const initialCallMode = isPeerLive === true ? "ringing" : "calling";
@@ -3052,21 +3184,66 @@ export default function SekurexMessenger({
     })();
   };
 
-  // Add emoji reaction to a message
+  // Add/remove emoji reaction to a message and sync encrypted over wire to peer/group
   const handleToggleReaction = (msgId, emoji) => {
+    if (!activeSession) return;
+    const targetMsg = (messagesBySession[activeSession.id] || []).find((m) => m.id === msgId);
+    const current = Array.isArray(targetMsg?.reactions) ? targetMsg.reactions : [];
+    const exists = current.includes(emoji);
+    const action = exists ? "remove" : "add";
     setMessagesBySession((prev) => {
       const list = prev[activeSession.id] || [];
       return {
         ...prev,
         [activeSession.id]: list.map((m) => {
           if (m.id !== msgId) return m;
-          const current = m.reactions || [];
-          const exists = current.includes(emoji);
-          const updated = exists ? current.filter((e) => e !== emoji) : [...current, emoji];
-          return { ...m, reactions: updated };
+          const cur = Array.isArray(m.reactions) ? m.reactions : [];
+          const has = cur.includes(emoji);
+          return { ...m, reactions: has ? cur.filter((e) => e !== emoji) : [...cur, emoji] };
         })
       };
     });
+    const wireMsgId = targetMsg?.remoteId || targetMsg?.id || msgId;
+    sendSilentReaction(activeSession, wireMsgId, emoji, action);
+  };
+
+  // Helper to reply to ANY message type (text, photo, video, audio, voice note, document)
+  const triggerReplyToMessage = (msg) => {
+    if (!msg) return;
+    const snippet =
+      (msg.text && !/^📷\s*Photo:/i.test(msg.text) ? msg.text : "") ||
+      (msg.attachment?.isImage ? "📷 Photo" : "") ||
+      (msg.attachment?.isVideo || msg.attachment?.type?.startsWith("video/") ? "🎬 Video" : "") ||
+      (msg.attachment?.isAudio || msg.attachment?.type?.startsWith("audio/") ? "🎵 Audio" : "") ||
+      (msg.voiceNote ? "🎤 Voice note" : "") ||
+      (msg.attachment?.name ? `📎 ${msg.attachment.name}` : "Message");
+    setReplyingTo({
+      id: msg.remoteId || msg.id,
+      sender: msg.isOutgoing ? "me" : (msg.senderName || activeSession?.name || "Peer"),
+      text: snippet.slice(0, 120)
+    });
+    setSelectedMsgId(null);
+    composerInputRef.current?.focus();
+  };
+
+  // Delete an entire specific chat conversation (thread + its stored messages)
+  const handleDeleteChat = (sessionId, e) => {
+    if (e) e.stopPropagation();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    if (!window.confirm(`Delete chat with "${target.name}" and all its messages?`)) return;
+    const remaining = sessions.filter((s) => s.id !== sessionId);
+    setSessions(remaining);
+    setMessagesBySession((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    if (activeSessionId === sessionId) {
+      setActiveSessionId(remaining[0]?.id || null);
+      if (isMobileScreen) setIsMobileChatOpen(false);
+    }
+    setShowRightInfoDrawer(false);
   };
 
   // Delete message (Delete for Everyone)
@@ -3779,7 +3956,7 @@ export default function SekurexMessenger({
         { label: "Seed Phrase Vault Backup", icon: Lock, action: () => openVaultTab("backup") },
         { label: "Register Public Key on Chain", icon: Key, action: () => handleRegisterKeyOnChain?.() },
         ...(!isInstalled ? [{ label: "Install Mobile App", icon: Smartphone, action: () => (onOpenInstallModal ? onOpenInstallModal() : setShowMobileAppModal(true)) }] : []),
-        { label: "Fingerprint Unlock", icon: Fingerprint, action: () => { setShowRightInfoDrawer(true); setShowBioSetup(true); } },
+        { label: "Fingerprint Unlock", icon: Fingerprint, action: () => { setIsAppMenuOpen(true); setLeftMenuExpanded((p) => ({ ...p, account: true })); setShowBioSetup(true); } },
         { label: "Log out / Switch Account", icon: LogOut, action: () => { try { window.SekurexNative?.setBlindQueueId?.("", ""); } catch {} onLockEnclave?.(); } }
       ]
     }
@@ -3806,6 +3983,23 @@ export default function SekurexMessenger({
         type="file"
         ref={fileInputRef}
         multiple
+        onChange={handleFileUpload}
+        style={{ display: "none" }}
+      />
+      {/* Hidden Live Camera Photo & Video Capture Inputs */}
+      <input
+        type="file"
+        ref={photoCaptureInputRef}
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileUpload}
+        style={{ display: "none" }}
+      />
+      <input
+        type="file"
+        ref={videoCaptureInputRef}
+        accept="video/*"
+        capture="environment"
         onChange={handleFileUpload}
         style={{ display: "none" }}
       />
@@ -3875,30 +4069,8 @@ export default function SekurexMessenger({
             </div>
           </div>
 
-          {/* Quick Action Icons */}
+          {/* Quick Action Icons (Clean single-side menu: all account/settings live in left ≡ drawer) */}
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            {/* Privacy & Info Sidebar Drawer Button */}
-            <button
-              type="button"
-              onClick={() => setShowRightInfoDrawer(true)}
-              title="Privacy & Info"
-              aria-label="Open privacy and info sidebar"
-              style={{
-                background: "rgba(255, 255, 255, 0.06)",
-                border: "1px solid rgba(255, 255, 255, 0.1)",
-                color: "#c9d1d9",
-                width: "32px",
-                height: "32px",
-                borderRadius: "8px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer"
-              }}
-            >
-              <Info size={16} />
-            </button>
-
             {/* Optical QR Scanner */}
             <button
               type="button"
@@ -4183,37 +4355,58 @@ export default function SekurexMessenger({
                     </div>
                   </div>
 
-                  {/* Right: Timestamp & Pin / Unread */}
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px" }}>
+                  {/* Right: Timestamp, Unread & Pin / Delete */}
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px", flexShrink: 0 }}>
                     <span style={{ fontSize: "11px", color: "#64748b", fontFamily: "'JetBrains Mono', monospace" }}>
                       {session.lastTime}
                     </span>
-                    {session.unreadCount > 0 ? (
-                      <span
-                        style={{
-                          background: "#18c973", color: "#06140d", fontSize: "10px",
-                          fontWeight: "800",
-                          borderRadius: "10px",
-                          padding: "1px 6px"
-                        }}
-                      >
-                        {session.unreadCount}
-                      </span>
-                    ) : (
+                    <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                      {session.unreadCount > 0 ? (
+                        <span
+                          style={{
+                            background: "#18c973", color: "#06140d", fontSize: "10px",
+                            fontWeight: "800",
+                            borderRadius: "10px",
+                            padding: "1px 6px"
+                          }}
+                        >
+                          {session.unreadCount}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => handleTogglePin(session.id, e)}
+                          title={session.isPinned ? "Unpin chat" : "Pin chat"}
+                          style={{
+                            background: "transparent",
+                            border: "none",
+                            color: session.isPinned ? "#18c973" : "#475569",
+                            cursor: "pointer",
+                            padding: "2px",
+                            display: "flex"
+                          }}
+                        >
+                          <Pin size={12} />
+                        </button>
+                      )}
                       <button
-                        onClick={(e) => handleTogglePin(session.id, e)}
-                        title={session.isPinned ? "Unpin chat" : "Pin chat"}
+                        type="button"
+                        onClick={(e) => handleDeleteChat(session.id, e)}
+                        title="Delete chat"
+                        aria-label={`Delete chat with ${session.name}`}
                         style={{
                           background: "transparent",
                           border: "none",
-                          color: session.isPinned ? "#18c973" : "transparent",
+                          color: isSelected ? "#fda4af" : "#64748b",
                           cursor: "pointer",
-                          padding: "2px"
+                          padding: "2px",
+                          display: "flex",
+                          opacity: isSelected ? 0.9 : 0.55
                         }}
                       >
-                        <Pin size={12} />
+                        <Trash2 size={12} />
                       </button>
-                    )}
+                    </div>
                   </div>
                 </div>
               );
@@ -4270,23 +4463,205 @@ export default function SekurexMessenger({
               </button>
             </div>
             {copyFeedback && <div className="session-menu-feedback">{copyFeedback}</div>}
-            {menuSections.map((section) => (
-              <div className="session-menu-section" key={section.label}>
-                <div className="session-menu-section-label">{section.label}</div>
-                {section.items.map(({ label, icon: Icon, action }) => (
+
+            {/* Collapsible Profile Edit inside Left Menu */}
+            <div style={{ margin: "6px 0", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "10px", padding: "9px 11px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: "600", color: "#f8fafc" }}>
+                  <Pencil size={14} color="#18c973" /> Edit Profile
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditDisplayName(currentUser?.name || "");
+                    setEditAvatarUrl(currentUser?.avatarUrl || "");
+                    setProfileEditOpen((v) => !v);
+                  }}
+                  style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "12px", fontWeight: "600", cursor: "pointer", padding: "2px 4px" }}
+                >
+                  {profileEditOpen ? "Close" : "Edit"}
+                </button>
+              </div>
+              {profileEditOpen && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "9px", marginTop: "10px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                    <div style={{ width: "44px", height: "44px", borderRadius: "50%", background: "#162838", border: "1px solid rgba(255,255,255,0.14)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "17px", fontWeight: "700", color: "#fff", overflow: "hidden", flexShrink: 0 }}>
+                      {editAvatarUrl ? (
+                        <img src={editAvatarUrl} alt="Avatar preview" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                      ) : (
+                        (editDisplayName || currentUser?.name || "S")[0].toUpperCase()
+                      )}
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px", flex: 1 }}>
+                      <input ref={avatarFileInputRef} type="file" accept="image/*" onChange={handleAvatarFileChange} style={{ display: "none" }} />
+                      <button type="button" onClick={() => avatarFileInputRef.current?.click()} style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "7px", padding: "5px 9px", color: "#e2e8f0", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}>
+                        Choose photo
+                      </button>
+                      {editAvatarUrl && (
+                        <button type="button" onClick={() => setEditAvatarUrl("")} style={{ background: "transparent", border: "none", color: "#fda4af", fontSize: "11px", cursor: "pointer", textAlign: "left", padding: "0 2px" }}>
+                          Remove photo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    placeholder="Display name"
+                    style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#0c1118", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
+                  />
+                  <button type="button" onClick={handleSaveProfile} style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}>
+                    {profileSavedNotice || "Save profile"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Account, Recovery & Backup Section */}
+            <div style={{ margin: "6px 0", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "10px", overflow: "hidden" }}>
+              <button
+                type="button"
+                onClick={() => setLeftMenuExpanded((p) => ({ ...p, account: !p.account }))}
+                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 11px", background: "transparent", border: "none", color: "#f8fafc", fontSize: "12.5px", fontWeight: "600", cursor: "pointer" }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                  <Key size={15} color="#18c973" /> Account, Backup & Lock
+                </span>
+                <span style={{ color: "#94a3b8", fontSize: "11px" }}>{leftMenuExpanded.account ? "Hide" : "Open"}</span>
+              </button>
+              {leftMenuExpanded.account && (
+                <div style={{ padding: "0 10px 10px 10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "10px", padding: "9px 10px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      <span style={{ fontSize: "11.5px", fontWeight: "700", color: "#f8fafc" }}>Recovery Key</span>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button type="button" onClick={() => setShowRecoveryKey((v) => !v)} style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", fontWeight: "600", cursor: "pointer" }}>
+                          {showRecoveryKey ? "Hide" : "Reveal"}
+                        </button>
+                        <button type="button" onClick={handleCopyRecoveryKey} style={{ background: recoveryCopied ? "rgba(24,201,115,0.2)" : "rgba(255,255,255,0.07)", border: recoveryCopied ? "1px solid rgba(24,201,115,0.45)" : "1px solid rgba(255,255,255,0.12)", color: recoveryCopied ? "#18c973" : "#e2e8f0", borderRadius: "6px", padding: "2px 7px", fontSize: "10.5px", fontWeight: "600", cursor: "pointer" }}>
+                          {recoveryCopied ? "Copied ✓" : "Copy"}
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ fontSize: "10.5px", fontFamily: "'JetBrains Mono', monospace", color: "#94a3b8", wordBreak: "break-all" }}>
+                      {showRecoveryKey ? (currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : "")) : "•••• •••• •••• ••••"}
+                    </div>
+                    <div style={{ fontSize: "10.5px", color: "#64748b", display: "flex", justifyContent: "space-between" }}>
+                      <span>Backup: <strong style={{ color: lastBackupDate ? "#18c973" : "#94a3b8" }}>{lastBackupDate || "Never"}</strong></span>
+                      <button type="button" onClick={handleDownloadRecoveryFile} style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "10.5px", fontWeight: "600", cursor: "pointer", padding: 0 }}>
+                        Save .txt
+                      </button>
+                    </div>
+                  </div>
+                  <button type="button" onClick={() => runMenuAction(() => setShowRecoveryModal(true))} style={{ width: "100%", display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "#e2e8f0", fontSize: "12px", cursor: "pointer", textAlign: "left" }}>
+                    <Key size={14} color="#18c973" /> Guardian backup (Shamir)
+                  </button>
+                  <button type="button" onClick={() => setShowBackupExport((v) => !v)} style={{ width: "100%", display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(24,201,115,0.1)", border: "1px solid rgba(24,201,115,0.28)", color: "#6ee7b7", fontSize: "12px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}>
+                    <Download size={14} color="#18c973" /> Export full backup (.sekurex)
+                  </button>
+                  {showBackupExport && (
+                    <div style={{ background: "#090c10", border: "1px solid rgba(24,201,115,0.25)", borderRadius: "8px", padding: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                      <input type="password" value={backupExportPassword} onChange={(e) => setBackupExportPassword(e.target.value)} placeholder="Backup password" style={{ width: "100%", minHeight: "36px", padding: "6px 9px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "7px", color: "#f8fafc", fontSize: "14px", outline: "none", boxSizing: "border-box" }} />
+                      <button type="button" disabled={isExportingBackup} onClick={handleExportFullBackup} style={{ background: "#18c973", border: "none", borderRadius: "7px", padding: "7px 10px", color: "#06140d", fontSize: "11.5px", fontWeight: "700", cursor: "pointer" }}>
+                        {isExportingBackup ? "Saving..." : "Download backup"}
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
-                    className="session-menu-item"
-                    key={label}
-                    onClick={() => runMenuAction(action)}
-                    disabled={label === "Register public key" && isRegisteringKey}
+                    onClick={() => {
+                      if (!isBiometricAvailable()) {
+                        alert("Fingerprint unlock needs Android 9+ with a fingerprint or screen lock PIN set up in Android Settings.");
+                        return;
+                      }
+                      if (bioEnabled) {
+                        if (window.confirm("Disable Fingerprint unlock?")) handleDisableBiometric();
+                      } else {
+                        setShowBioSetup((v) => !v);
+                      }
+                    }}
+                    style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px", borderRadius: "8px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "#e2e8f0", fontSize: "12px", cursor: "pointer" }}
                   >
-                    <Icon size={17} />
-                    <span>{label === "Register public key" && isRegisteringKey ? "Registering key…" : label}</span>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                      <Fingerprint size={14} color="#18c973" /> Fingerprint unlock
+                    </span>
+                    <span style={{ fontSize: "10.5px", fontWeight: "700", color: !isBiometricAvailable() ? "#64748b" : bioEnabled ? "#18c973" : "#94a3b8" }}>
+                      {!isBiometricAvailable() ? "N/A" : bioEnabled ? "ON" : "OFF"}
+                    </span>
                   </button>
-                ))}
-              </div>
-            ))}
+                  {showBioSetup && !bioEnabled && isBiometricAvailable() && (
+                    <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "8px", padding: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                      <input type="password" value={bioPasswordInput} onChange={(e) => setBioPasswordInput(e.target.value)} placeholder="Current password" style={{ width: "100%", minHeight: "36px", padding: "6px 9px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "7px", color: "#f8fafc", fontSize: "14px", outline: "none", boxSizing: "border-box" }} />
+                      <button type="button" onClick={handleEnableBiometric} style={{ background: "#18c973", border: "none", borderRadius: "7px", padding: "7px 10px", color: "#06140d", fontSize: "11.5px", fontWeight: "700", cursor: "pointer" }}>
+                        Enable fingerprint
+                      </button>
+                    </div>
+                  )}
+                  {onOpenNetworkModal && (
+                    <button type="button" onClick={() => runMenuAction(onOpenNetworkModal)} style={{ width: "100%", display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "#e2e8f0", fontSize: "12px", cursor: "pointer", textAlign: "left" }}>
+                      <Settings size={14} color="#94a3b8" /> Relay server settings ({wsConnected ? "Connected" : "Connecting"})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Security & Tools Section */}
+            <div style={{ margin: "6px 0", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: "10px", overflow: "hidden" }}>
+              <button
+                type="button"
+                onClick={() => setLeftMenuExpanded((p) => ({ ...p, security: !p.security }))}
+                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 11px", background: "transparent", border: "none", color: "#f8fafc", fontSize: "12.5px", fontWeight: "600", cursor: "pointer" }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                  <ShieldCheck size={15} color="#18c973" /> Security, Blockchain & Tools
+                </span>
+                <span style={{ color: "#94a3b8", fontSize: "11px" }}>{leftMenuExpanded.security ? "Hide" : "Open"}</span>
+              </button>
+              {leftMenuExpanded.security && (
+                <div style={{ padding: "0 6px 6px 6px" }}>
+                  {menuSections.map((section) => (
+                    <div className="session-menu-section" key={section.label} style={{ marginTop: "6px" }}>
+                      <div className="session-menu-section-label">{section.label}</div>
+                      {section.items.map(({ label, icon: Icon, action }) => (
+                        <button
+                          type="button"
+                          className="session-menu-item"
+                          key={label}
+                          onClick={() => runMenuAction(action)}
+                          disabled={label === "Register public key" && isRegisteringKey}
+                        >
+                          <Icon size={16} />
+                          <span>{label === "Register public key" && isRegisteringKey ? "Registering key…" : label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => { setIsAppMenuOpen(false); try { window.SekurexNative?.setBlindQueueId?.("", ""); } catch {} onLockEnclave?.(); }}
+              style={{ width: "100%", marginTop: "8px", display: "flex", alignItems: "center", gap: "9px", padding: "10px 12px", borderRadius: "10px", background: "rgba(244,63,94,0.08)", border: "1px solid rgba(244,63,94,0.22)", color: "#fda4af", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
+            >
+              <LogOut size={15} color="#fda4af" /> Log out
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm("Permanently erase all local messages, keys, and sessions from this device? This cannot be undone.")) {
+                  localStorage.clear();
+                  sessionStorage.clear();
+                  window.location.reload();
+                }
+              }}
+              style={{ width: "100%", marginTop: "6px", display: "flex", alignItems: "center", justifyContent: "center", gap: "7px", padding: "9px 12px", borderRadius: "10px", background: "transparent", border: "1px solid rgba(244,63,94,0.25)", color: "#fb7185", fontSize: "12px", fontWeight: "600", cursor: "pointer" }}
+            >
+              <Trash2 size={13} /> Wipe all local data
+            </button>
           </div>
         </div>
       )}
@@ -4608,12 +4983,12 @@ export default function SekurexMessenger({
               </button>
             )}
 
-            {/* Right-Top Privacy & Info Sidebar Trigger */}
+            {/* Chat-specific Menu Trigger (clean single-side design) */}
             <button
               type="button"
               onClick={() => setShowRightInfoDrawer(true)}
-              title="Chat info & privacy details"
-              aria-label="Open chat privacy and info sidebar"
+              title="Chat options"
+              aria-label="Open chat options"
               style={{
                 background: showRightInfoDrawer ? "rgba(24, 201, 115, 0.14)" : "transparent",
                 border: "none",
@@ -4625,7 +5000,7 @@ export default function SekurexMessenger({
                 alignItems: "center"
               }}
             >
-              <Info size={18} />
+              <MoreVertical size={18} />
             </button>
 
             {/* Disappearing Timer Button & Dropdown */}
@@ -4925,22 +5300,77 @@ export default function SekurexMessenger({
           ) : (
             activeMessages.map((msg) => {
               const isOutgoing = msg.isOutgoing;
+              const isSwiping = swipeReplyOffset.msgId === msg.id && swipeReplyOffset.x > 0;
+              const slideX = isSwiping ? swipeReplyOffset.x : 0;
 
             return (
               <div
                 key={msg.id}
+                onTouchStart={(e) => {
+                  const t = e.touches?.[0];
+                  if (!t) return;
+                  swipeTouchRef.current = { msgId: msg.id, startX: t.clientX, startY: t.clientY, locking: null, triggered: false };
+                }}
+                onTouchMove={(e) => {
+                  const st = swipeTouchRef.current;
+                  if (st.msgId !== msg.id) return;
+                  const t = e.touches?.[0];
+                  if (!t) return;
+                  const dx = t.clientX - st.startX;
+                  const dy = t.clientY - st.startY;
+                  if (!st.locking) {
+                    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                    st.locking = Math.abs(dx) > Math.abs(dy) && dx > 0 ? "x" : "y";
+                  }
+                  if (st.locking !== "x") return;
+                  const clamped = Math.max(0, Math.min(68, dx));
+                  setSwipeReplyOffset({ msgId: msg.id, x: clamped });
+                  if (clamped >= 48) st.triggered = true;
+                }}
+                onTouchEnd={() => {
+                  const st = swipeTouchRef.current;
+                  if (st.msgId === msg.id && st.triggered) {
+                    triggerReplyToMessage(msg);
+                  }
+                  swipeTouchRef.current = { msgId: null, startX: 0, startY: 0, locking: null, triggered: false };
+                  setSwipeReplyOffset({ msgId: null, x: 0 });
+                }}
+                onTouchCancel={() => {
+                  swipeTouchRef.current = { msgId: null, startX: 0, startY: 0, locking: null, triggered: false };
+                  setSwipeReplyOffset({ msgId: null, x: 0 });
+                }}
                 style={{
                   display: "flex",
                   flexDirection: "column",
                   alignItems: isOutgoing ? "flex-end" : "flex-start",
-                  position: "relative"
+                  position: "relative",
+                  touchAction: "pan-y"
                 }}
               >
-                {/* Message Bubble (tap to toggle quick reactions/actions) */}
+                {slideX > 12 && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: "4px",
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      color: slideX >= 48 ? "#18c973" : "#64748b",
+                      opacity: Math.min(1, slideX / 48),
+                      display: "flex",
+                      alignItems: "center",
+                      pointerEvents: "none"
+                    }}
+                  >
+                    <Reply size={18} />
+                  </div>
+                )}
+                {/* Message Bubble (tap for actions, swipe right to reply) */}
                 <div
                   className={`session-message-bubble${isOutgoing ? " outgoing" : " incoming"}`}
                   onClick={() => setSelectedMsgId((prev) => (prev === msg.id ? null : msg.id))}
                   style={{
+                    transform: slideX ? `translateX(${slideX}px)` : undefined,
+                    transition: isSwiping ? "none" : "transform 0.16s ease",
                     maxWidth: isMobileScreen ? "82%" : "68%",
                     width: msg.attachment?.isImage ? "fit-content" : undefined,
                     background: isOutgoing ? "#145338" : "#1f2735",
@@ -5371,22 +5801,7 @@ export default function SekurexMessenger({
                   {/* Reply Button */}
                   <button
                     type="button"
-                    onClick={() => {
-                      const snippet =
-                        (msg.text && !/^📷\s*Photo:/i.test(msg.text) ? msg.text : "") ||
-                        (msg.attachment?.isImage ? "📷 Photo" : "") ||
-                        (msg.attachment?.isVideo || msg.attachment?.type?.startsWith("video/") ? "🎬 Video" : "") ||
-                        (msg.attachment?.isAudio || msg.attachment?.type?.startsWith("audio/") ? "🎵 Audio" : "") ||
-                        (msg.voiceNote ? "🎤 Voice note" : "") ||
-                        (msg.attachment?.name ? `📎 ${msg.attachment.name}` : "Message");
-                      setReplyingTo({
-                        id: msg.remoteId || msg.id,
-                        sender: msg.isOutgoing ? "me" : (activeSession?.name || "Peer"),
-                        text: snippet.slice(0, 120)
-                      });
-                      setSelectedMsgId(null);
-                      composerInputRef.current?.focus();
-                    }}
+                    onClick={() => triggerReplyToMessage(msg)}
                     title="Reply to this message"
                     style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "2px 5px", display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "11px", fontWeight: "600" }}
                   >
@@ -5535,12 +5950,60 @@ export default function SekurexMessenger({
           >
             {/* File & Photo Attachment Button */}
             <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               title="Attach Photo or File"
               style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "6px" }}
             >
               <Paperclip size={isMobileScreen ? 18 : 20} />
             </button>
+
+            {/* Live Camera Button (Take Photo / Record Video) */}
+            <div style={{ position: "relative" }}>
+              <button
+                type="button"
+                onClick={() => setShowCameraMenu((v) => !v)}
+                title="Take photo or record video"
+                aria-label="Open camera options"
+                style={{ background: "transparent", border: "none", color: "#18c973", cursor: "pointer", padding: "6px", display: "flex", alignItems: "center" }}
+              >
+                <Camera size={isMobileScreen ? 18 : 20} />
+              </button>
+              {showCameraMenu && (
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: "42px",
+                    left: 0,
+                    background: "#121821",
+                    border: "1px solid rgba(255,255,255,0.12)",
+                    borderRadius: "10px",
+                    padding: "6px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "4px",
+                    minWidth: "145px",
+                    boxShadow: "0 10px 28px rgba(0,0,0,0.5)",
+                    zIndex: 60
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => { setShowCameraMenu(false); photoCaptureInputRef.current?.click(); }}
+                    style={{ display: "flex", alignItems: "center", gap: "8px", background: "transparent", border: "none", color: "#f8fafc", padding: "8px 10px", borderRadius: "7px", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
+                  >
+                    <Camera size={15} color="#18c973" /> Take photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowCameraMenu(false); videoCaptureInputRef.current?.click(); }}
+                    style={{ display: "flex", alignItems: "center", gap: "8px", background: "transparent", border: "none", color: "#f8fafc", padding: "8px 10px", borderRadius: "7px", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
+                  >
+                    <Video size={15} color="#18c973" /> Record video
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Auto-growing flexible composer input */}
             <form
@@ -7334,13 +7797,13 @@ export default function SekurexMessenger({
         />
       )}
 
-      {/* Right-Top Privacy & Info Sidebar Drawer (Clean Session-style inspection) */}
-      {showRightInfoDrawer && (
+      {/* Slim Chat-Only Options Drawer (all account/profile/backup/security live in left ≡ menu) */}
+      {showRightInfoDrawer && activeSession && (
         <div
           style={{
             position: "fixed",
             inset: 0,
-            background: "rgba(0, 0, 0, 0.6)",
+            background: "rgba(0, 0, 0, 0.55)",
             zIndex: 115,
             display: "flex",
             justifyContent: "flex-end"
@@ -7351,7 +7814,7 @@ export default function SekurexMessenger({
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "100%",
-              maxWidth: "330px",
+              maxWidth: "300px",
               height: "100%",
               background: "#11161d",
               borderLeft: "1px solid rgba(255, 255, 255, 0.08)",
@@ -7362,41 +7825,23 @@ export default function SekurexMessenger({
               gap: "12px"
             }}
           >
-            {/* Header */}
+            {/* Contact / Group Header */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "12px", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <div
-                  style={{
-                    width: "34px",
-                    height: "34px",
-                    borderRadius: "50%",
-                    background: "rgba(24, 201, 115, 0.16)",
-                    border: "1px solid rgba(24, 201, 115, 0.35)",
-                    color: "#18c973",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: "14px",
-                    fontWeight: "700",
-                    overflow: "hidden",
-                    flexShrink: 0
-                  }}
-                >
-                  {currentUser?.avatarUrl ? (
-                    <img
-                      src={currentUser.avatarUrl}
-                      alt={currentUser?.name || "Profile"}
-                      style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                    />
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                <div style={{ width: "36px", height: "36px", borderRadius: "50%", background: activeSession.avatarBg || "rgba(24, 201, 115, 0.16)", border: "1px solid rgba(24, 201, 115, 0.35)", color: "#18c973", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "15px", fontWeight: "700", overflow: "hidden", flexShrink: 0 }}>
+                  {activeSession.avatarUrl ? (
+                    <img src={activeSession.avatarUrl} alt={activeSession.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                   ) : (
-                    (currentUser?.name || "S")[0].toUpperCase()
+                    activeSession.avatarLetter || (activeSession.name || "C")[0].toUpperCase()
                   )}
                 </div>
-                <div>
-                  <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f8fafc" }}>
-                    {currentUser?.name || "Account"}
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f8fafc", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {activeSession.name}
                   </div>
-                  <div style={{ fontSize: "11px", color: "#8b949e" }}>Privacy & Info</div>
+                  <div style={{ fontSize: "11px", color: "#8b949e" }}>
+                    {activeSession.isGroup ? `${activeSession.membersCount || (activeSession.members || []).length || 2} members` : "Encrypted chat"}
+                  </div>
                 </div>
               </div>
               <button
@@ -7408,115 +7853,8 @@ export default function SekurexMessenger({
               </button>
             </div>
 
-            {/* Profile Edit Card (Display Name + Profile Picture) */}
-            <div style={{ background: "#090c10", border: "1px solid rgba(255, 255, 255, 0.08)", borderRadius: "12px", padding: "12px 14px" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: profileEditOpen ? "10px" : 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: "700", color: "#f8fafc" }}>
-                  <Pencil size={13} color="#18c973" />
-                  <span>My Profile</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditDisplayName(currentUser?.name || "");
-                    setEditAvatarUrl(currentUser?.avatarUrl || "");
-                    setProfileEditOpen((v) => !v);
-                  }}
-                  style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "12px", fontWeight: "600", cursor: "pointer", padding: "2px 4px" }}
-                >
-                  {profileEditOpen ? "Cancel" : "Edit"}
-                </button>
-              </div>
-              {profileEditOpen && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                    <div
-                      style={{
-                        width: "52px",
-                        height: "52px",
-                        borderRadius: "50%",
-                        background: "#162838",
-                        border: "1px solid rgba(255, 255, 255, 0.14)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: "20px",
-                        fontWeight: "700",
-                        color: "#ffffff",
-                        overflow: "hidden",
-                        flexShrink: 0
-                      }}
-                    >
-                      {editAvatarUrl ? (
-                        <img
-                          src={editAvatarUrl}
-                          alt="Avatar preview"
-                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        />
-                      ) : (
-                        (editDisplayName || currentUser?.name || "S")[0].toUpperCase()
-                      )}
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", flex: 1 }}>
-                      <input
-                        ref={avatarFileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleAvatarFileChange}
-                        style={{ display: "none" }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => avatarFileInputRef.current?.click()}
-                        style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", padding: "6px 10px", color: "#e2e8f0", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
-                      >
-                        Choose photo
-                      </button>
-                      {editAvatarUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setEditAvatarUrl("")}
-                          style={{ background: "transparent", border: "none", color: "#fda4af", fontSize: "11px", cursor: "pointer", textAlign: "left", padding: "0 2px" }}
-                        >
-                          Remove photo
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <input
-                    type="text"
-                    value={editDisplayName}
-                    onChange={(e) => setEditDisplayName(e.target.value)}
-                    placeholder="Display name"
-                    style={{
-                      width: "100%",
-                      minHeight: "42px",
-                      padding: "9px 12px",
-                      background: "#11161d",
-                      border: "1px solid rgba(255,255,255,0.12)",
-                      borderRadius: "8px",
-                      color: "#f8fafc",
-                      fontSize: "16px",
-                      outline: "none",
-                      boxSizing: "border-box"
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveProfile}
-                    style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "9px 12px", color: "#06140d", fontSize: "12.5px", fontWeight: "700", cursor: "pointer" }}
-                  >
-                    {profileSavedNotice || "Save profile"}
-                  </button>
-                  <div style={{ fontSize: "10.5px", color: "#64748b", lineHeight: 1.4 }}>
-                    Synced end-to-end encrypted to your paired friends and stored on this device.
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Active Chat Security Card */}
-            {activeSession && (() => {
+            {/* Active Chat Encryption & Actions */}
+            {(() => {
               const peerHex =
                 activeSession.publicKeyHex?.length === 64
                   ? activeSession.publicKeyHex
@@ -7525,19 +7863,26 @@ export default function SekurexMessenger({
                     : "";
               const liveSummary = getRatchetSummary(getPeerRatchetState(peerHex));
               return (
-                <div style={{ background: "#090c10", border: "1px solid rgba(24, 201, 115, 0.22)", borderRadius: "12px", padding: "12px 14px" }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "6px" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", fontWeight: "700", color: "#18c973", minWidth: 0 }}>
-                      <ShieldCheck size={14} style={{ flexShrink: 0 }} />
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeSession.name}</span>
-                    </div>
+                <div style={{ background: "#090c10", border: "1px solid rgba(24, 201, 115, 0.2)", borderRadius: "12px", padding: "12px 14px" }}>
+                  <div style={{ fontSize: "11.5px", color: "#c9d1d9", marginBottom: "10px", lineHeight: 1.45 }}>
+                    <ShieldCheck size={13} color="#18c973" style={{ verticalAlign: "middle", marginRight: "6px" }} />
+                    {activeSession.isGroup
+                      ? "End-to-end encrypted group (Double Ratchet v3 fanout)"
+                      : liveSummary.forwardSecrecy
+                        ? `Double Ratchet v3 · DH Step #${liveSummary.step}`
+                        : "End-to-end encrypted · Double Ratchet ready"}
+                  </div>
+
+                  {/* Rename Contact / Group */}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: renameContactOpen ? "8px" : "0" }}>
+                    <span style={{ fontSize: "12px", color: "#94a3b8" }}>{activeSession.isGroup ? "Group name" : "Display name"}</span>
                     <button
                       type="button"
                       onClick={() => {
                         setRenameContactValue(activeSession.name || "");
                         setRenameContactOpen((v) => !v);
                       }}
-                      style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", fontWeight: "600", cursor: "pointer", padding: "2px 4px", flexShrink: 0 }}
+                      style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "11.5px", fontWeight: "600", cursor: "pointer", padding: "2px 4px" }}
                     >
                       {renameContactOpen ? "Cancel" : "Rename"}
                     </button>
@@ -7551,19 +7896,8 @@ export default function SekurexMessenger({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") handleRenameActiveContact();
                         }}
-                        placeholder="Friend's name"
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          minHeight: "36px",
-                          padding: "6px 10px",
-                          background: "#11161d",
-                          border: "1px solid rgba(255,255,255,0.14)",
-                          borderRadius: "8px",
-                          color: "#f8fafc",
-                          fontSize: "15px",
-                          outline: "none"
-                        }}
+                        placeholder="Name"
+                        style={{ flex: 1, minWidth: 0, minHeight: "36px", padding: "6px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.14)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none" }}
                       />
                       <button
                         type="button"
@@ -7574,278 +7908,57 @@ export default function SekurexMessenger({
                       </button>
                     </div>
                   )}
-                  <div style={{ fontSize: "11.5px", color: "#c9d1d9", marginBottom: "8px", lineHeight: 1.45 }}>
-                    {liveSummary.forwardSecrecy
-                      ? `End-to-end encrypted · Double Ratchet v3 (DH Step #${liveSummary.step})`
-                      : "End-to-end encrypted · Double Ratchet ready"}
-                  </div>
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowRightInfoDrawer(false);
-                        setShowVerifyModal(true);
-                      }}
-                      style={{ flex: 1, background: "rgba(24, 201, 115, 0.14)", border: "1px solid rgba(24, 201, 115, 0.35)", borderRadius: "8px", padding: "7px 10px", color: "#18c973", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
-                    >
-                      Verify numbers
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowRightInfoDrawer(false);
-                        setShowRatchetModal(true);
-                      }}
-                      style={{ flex: 1, background: "rgba(255, 255, 255, 0.05)", border: "1px solid rgba(255, 255, 255, 0.1)", borderRadius: "8px", padding: "7px 10px", color: "#e2e8f0", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
-                    >
-                      Ratchet info
-                    </button>
-                  </div>
-                  <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowRightInfoDrawer(false);
-                        setInChatSearchOpen(true);
-                      }}
-                      style={{ flex: 1, background: "rgba(255, 255, 255, 0.04)", border: "1px solid rgba(255, 255, 255, 0.08)", borderRadius: "8px", padding: "6px 10px", color: "#cbd5e1", fontSize: "11.5px", fontWeight: "500", cursor: "pointer" }}
-                    >
-                      Search chat
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (window.confirm(`Clear chat history with ${activeSession.name}?`)) {
-                          setMessagesBySession((prev) => ({
-                            ...prev,
-                            [activeSession.id]: []
-                          }));
-                          setShowRightInfoDrawer(false);
-                        }
-                      }}
-                      style={{ flex: 1, background: "rgba(244, 63, 94, 0.08)", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "8px", padding: "6px 10px", color: "#fda4af", fontSize: "11.5px", fontWeight: "500", cursor: "pointer" }}
-                    >
-                      Clear chat
-                    </button>
-                  </div>
                 </div>
               );
             })()}
 
-            {/* Core Privacy Facts */}
-            <div style={{ background: "#090c10", border: "1px solid rgba(255, 255, 255, 0.07)", borderRadius: "12px", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
-              <div style={{ fontSize: "11px", fontWeight: "700", color: "#8b949e", letterSpacing: "0.4px", textTransform: "uppercase" }}>Security Overview</div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
-                <Lock size={13} color="#18c973" /> Zero phone, email, or account registry
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
-                <ShieldCheck size={13} color="#18c973" /> X25519 Double Ratchet + AES-256-GCM
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
-                <Flame size={13} color="#18c973" /> Atomic burn-on-fetch relay
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#c9d1d9" }}>
-                <Activity size={13} color={wsConnected ? "#18c973" : "#f59e0b"} />
-                <span>Relay: {wsConnected ? "Connected" : "Connecting..."}</span>
-              </div>
-            </div>
-
-            {/* Quick Account & Safety Actions */}
             <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>
-              <div style={{ fontSize: "11px", fontWeight: "700", color: "#8b949e", letterSpacing: "0.4px", textTransform: "uppercase", paddingLeft: "2px" }}>Account & Backup</div>
               <button
                 type="button"
-                onClick={() => { setShowRightInfoDrawer(false); setQrModalTab("my_qr"); setShowQrPairModal(true); }}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+                onClick={() => { setShowRightInfoDrawer(false); setShowVerifyModal(true); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "10px 12px", borderRadius: "10px", background: "rgba(24, 201, 115, 0.12)", border: "1px solid rgba(24, 201, 115, 0.3)", color: "#18c973", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
               >
-                <QrCode size={15} color="#18c973" /> My QR code & Session ID
+                <ShieldCheck size={15} /> Verify safety numbers
               </button>
-              <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "12px", padding: "11px 12px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <span style={{ fontSize: "12px", fontWeight: "700", color: "#f8fafc" }}>Recovery Key</span>
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <button
-                      type="button"
-                      onClick={() => setShowRecoveryKey((v) => !v)}
-                      style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", fontWeight: "600", cursor: "pointer", padding: "2px 4px" }}
-                    >
-                      {showRecoveryKey ? "Hide" : "Reveal"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCopyRecoveryKey}
-                      style={{
-                        background: recoveryCopied ? "rgba(24,201,115,0.2)" : "rgba(255,255,255,0.07)",
-                        border: recoveryCopied ? "1px solid rgba(24,201,115,0.45)" : "1px solid rgba(255,255,255,0.12)",
-                        color: recoveryCopied ? "#18c973" : "#e2e8f0",
-                        borderRadius: "6px",
-                        padding: "3px 8px",
-                        fontSize: "11px",
-                        fontWeight: "600",
-                        cursor: "pointer"
-                      }}
-                    >
-                      {recoveryCopied ? "Copied ✓" : "Copy"}
-                    </button>
-                  </div>
-                </div>
-                <div style={{ fontSize: "11px", fontFamily: "'JetBrains Mono', monospace", color: "#94a3b8", wordBreak: "break-all", letterSpacing: showRecoveryKey ? "0" : "1px" }}>
-                  {showRecoveryKey
-                    ? (currentUser?.privateKeyHex || (currentUser?.privateKeyBytes ? bufferToHex(currentUser.privateKeyBytes) : ""))
-                    : "•••• •••• •••• •••• •••• ••••"}
-                </div>
-                <div style={{ fontSize: "10.5px", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                  <span>Last chat backup: <strong style={{ color: lastBackupDate ? "#18c973" : "#94a3b8" }}>{lastBackupDate || "Never"}</strong></span>
-                  <button
-                    type="button"
-                    onClick={handleDownloadRecoveryFile}
-                    style={{ background: "transparent", border: "none", color: "#18c973", fontSize: "10.5px", fontWeight: "600", cursor: "pointer", padding: 0 }}
-                  >
-                    Save .txt
-                  </button>
-                </div>
+              <button
+                type="button"
+                onClick={() => { setShowRightInfoDrawer(false); setShowRatchetModal(true); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "10px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <Key size={15} color="#18c973" /> Encryption details
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowRightInfoDrawer(false); setInChatSearchOpen(true); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "10px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <Search size={15} color="#94a3b8" /> Search in chat
+              </button>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "7px", marginTop: "auto", paddingTop: "12px", borderTop: "1px solid rgba(255,255,255,0.07)" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Clear message history with "${activeSession.name}"?`)) {
+                    setMessagesBySession((prev) => ({ ...prev, [activeSession.id]: [] }));
+                    setShowRightInfoDrawer(false);
+                  }
+                }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "10px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
+              >
+                <Clock size={15} color="#94a3b8" /> Clear messages
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteChat(activeSession.id)}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "10px 12px", borderRadius: "10px", background: "rgba(244,63,94,0.1)", border: "1px solid rgba(244,63,94,0.28)", color: "#fda4af", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
+              >
+                <Trash2 size={15} color="#fda4af" /> Delete chat
+              </button>
+              <div style={{ fontSize: "10.5px", color: "#64748b", textAlign: "center", marginTop: "4px" }}>
+                Profile, backup & security live in the left ≡ menu
               </div>
-              <button
-                type="button"
-                onClick={() => { setShowRightInfoDrawer(false); setShowRecoveryModal(true); }}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
-              >
-                <Key size={15} color="#18c973" /> Guardian key backup (Shamir)
-              </button>
-              {onOpenNetworkModal && (
-                <button
-                  type="button"
-                  onClick={() => { setShowRightInfoDrawer(false); onOpenNetworkModal(); }}
-                  style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
-                >
-                  <Settings size={15} color="#94a3b8" /> Relay server settings
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowBackupExport((v) => !v)}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(24,201,115,0.1)", border: "1px solid rgba(24,201,115,0.28)", color: "#6ee7b7", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
-              >
-                <Download size={15} color="#18c973" /> Export full backup (chats + friends)
-              </button>
-              {showBackupExport && (
-                <div style={{ background: "#090c10", border: "1px solid rgba(24,201,115,0.25)", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1.4 }}>
-                    Saves an encrypted <code>.sekurex</code> file with your account, friends, and all messages.
-                  </div>
-                  <input
-                    type="password"
-                    value={backupExportPassword}
-                    onChange={(e) => setBackupExportPassword(e.target.value)}
-                    placeholder="Password (use your login password)"
-                    style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
-                  />
-                  <button
-                    type="button"
-                    disabled={isExportingBackup}
-                    onClick={handleExportFullBackup}
-                    style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
-                  >
-                    {isExportingBackup ? "Saving backup..." : "Download .sekurex backup"}
-                  </button>
-                </div>
-              )}
-              {/* Always show Fingerprint unlock row (never silently hidden) */}
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isBiometricAvailable()) {
-                    alert("Fingerprint unlock needs Android 9+ with a fingerprint or screen lock PIN set up in your phone's Android Settings.");
-                    return;
-                  }
-                  if (bioEnabled) {
-                    if (window.confirm("Disable Fingerprint unlock?")) handleDisableBiometric();
-                  } else {
-                    setShowBioSetup((v) => !v);
-                  }
-                }}
-                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)", color: "#e2e8f0", fontSize: "12.5px", fontWeight: "500", cursor: "pointer", textAlign: "left" }}
-              >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "9px" }}>
-                  <Fingerprint size={15} color="#18c973" /> Fingerprint unlock
-                </span>
-                <span style={{ fontSize: "11px", fontWeight: "700", color: !isBiometricAvailable() ? "#64748b" : bioEnabled ? "#18c973" : "#94a3b8" }}>
-                  {!isBiometricAvailable() ? "N/A" : bioEnabled ? "ON" : "OFF"}
-                </span>
-              </button>
-              {showBioSetup && !bioEnabled && isBiometricAvailable() && (
-                <div style={{ background: "#090c10", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ fontSize: "11px", color: "#94a3b8" }}>
-                    Enter your current password once to enable fingerprint unlock.
-                  </div>
-                  <input
-                    type="password"
-                    value={bioPasswordInput}
-                    onChange={(e) => setBioPasswordInput(e.target.value)}
-                    placeholder="Current password"
-                    style={{ width: "100%", minHeight: "38px", padding: "7px 10px", background: "#11161d", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", color: "#f8fafc", fontSize: "15px", outline: "none", boxSizing: "border-box" }}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleEnableBiometric}
-                    style={{ background: "#18c973", border: "none", borderRadius: "8px", padding: "8px 10px", color: "#06140d", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
-                  >
-                    Enable fingerprint
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => { setShowRightInfoDrawer(false); try { window.SekurexNative?.setBlindQueueId?.("", ""); } catch {} onLockEnclave?.(); }}
-                style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "9px 12px", borderRadius: "10px", background: "rgba(244,63,94,0.08)", border: "1px solid rgba(244,63,94,0.22)", color: "#fda4af", fontSize: "12.5px", fontWeight: "600", cursor: "pointer", textAlign: "left" }}
-              >
-                <LogOut size={15} color="#fda4af" /> Log out
-              </button>
-            </div>
-
-            {/* Advanced / Inspection Tools (kept tucked cleanly out of main chat view) */}
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingTop: "8px", borderTop: "1px solid rgba(255, 255, 255, 0.07)" }}>
-              <div style={{ fontSize: "11px", fontWeight: "700", color: "#8b949e", letterSpacing: "0.4px", textTransform: "uppercase", paddingLeft: "2px" }}>Advanced & Inspection</div>
-              {[
-                { label: "Privacy Settings", tab: "privacy", icon: ShieldCheck },
-                { label: "Key Registry (Blockchain)", tab: "blockchain", icon: Key },
-                { label: "Audit Ledger", tab: "audit", icon: FileText },
-                { label: "Attack Simulation Lab", tab: "lab", icon: Terminal },
-                { label: "Relay Telemetry", tab: "telemetry", icon: Activity }
-              ].map((item) => {
-                const IconComp = item.icon;
-                return (
-                  <button
-                    key={item.tab}
-                    type="button"
-                    onClick={() => {
-                      setShowRightInfoDrawer(false);
-                      openVaultTab(item.tab);
-                    }}
-                    style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: "8px 12px", borderRadius: "8px", background: "transparent", border: "none", color: "#9ca3af", fontSize: "12.5px", cursor: "pointer", textAlign: "left" }}
-                  >
-                    <IconComp size={14} color="#64748b" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Danger Zone: 1-Tap Panic Wipe */}
-            <div style={{ marginTop: "auto", paddingTop: "10px", borderTop: "1px solid rgba(255, 255, 255, 0.07)" }}>
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm("Permanently erase all local messages, keys, and sessions from this device? This cannot be undone.")) {
-                    localStorage.clear();
-                    sessionStorage.clear();
-                    window.location.reload();
-                  }
-                }}
-                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: "7px", padding: "10px 12px", borderRadius: "10px", background: "rgba(244, 63, 94, 0.12)", border: "1px solid rgba(244, 63, 94, 0.35)", color: "#fda4af", fontSize: "12.5px", fontWeight: "700", cursor: "pointer" }}
-              >
-                <Trash2 size={14} /> Wipe all local data
-              </button>
             </div>
           </aside>
         </div>
