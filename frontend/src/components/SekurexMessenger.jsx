@@ -118,7 +118,9 @@ const getActiveRelayNodes = () => {
 };
 const getEnvelopeFingerprint = (env, relayNode = "") => {
   if (env && typeof env.cipher_blob === "string" && env.cipher_blob.length > 0) {
-    return `blob:${env.cipher_blob.length}:${env.cipher_blob.slice(0, 48)}:${env.cipher_blob.slice(-48)}`;
+    const blob = env.cipher_blob;
+    const mid = Math.floor(blob.length / 2);
+    return `blob:${blob.length}:${blob.slice(0, 24)}:${blob.slice(mid, mid + 32)}:${blob.slice(-64)}`;
   }
   if (env && env.id != null) {
     return `id:${relayNode}:${env.id}`;
@@ -457,10 +459,44 @@ export default function SekurexMessenger({
     } catch {}
   }, [sessions, defaultSovereignId]);
 
+  // Debounced AES-256-GCM encrypted persistence (prevents main-thread stalls on rapid ticks/sends)
+  const latestMessagesRef = useRef(messagesBySession);
+  latestMessagesRef.current = messagesBySession;
+  const persistTimerRef = useRef(null);
+
   useEffect(() => {
     if (!hasLoadedMessagesRef.current) return;
-    saveMessagesPersistent(defaultSovereignId, messagesBySession, currentUser?.privateKeyBytes || null);
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = null;
+      saveMessagesPersistent(defaultSovereignId, latestMessagesRef.current, currentUser?.privateKeyBytes || null);
+    }, 600);
+    return () => {
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    };
   }, [messagesBySession, defaultSovereignId, currentUser?.privateKeyBytes]);
+
+  useEffect(() => {
+    const flushNow = () => {
+      if (!hasLoadedMessagesRef.current) return;
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      saveMessagesPersistent(defaultSovereignId, latestMessagesRef.current, currentUser?.privateKeyBytes || null);
+    };
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
+    };
+  }, [defaultSovereignId, currentUser?.privateKeyBytes]);
 
   // Auto-heal / repair corrupted ciphertexts from previous sessions or legacy fallback
   useEffect(() => {
@@ -661,6 +697,10 @@ export default function SekurexMessenger({
   const [selectedGroupMembers, setSelectedGroupMembers] = useState([]);
   const [cameraActive, setCameraActive] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
+  const wsConnectedRef = useRef(false);
+  useEffect(() => {
+    wsConnectedRef.current = wsConnected;
+  }, [wsConnected]);
   const [networkVersion, setNetworkVersion] = useState(0);
   const [meshTelemetry, setMeshTelemetry] = useState(null);
   const [networkPeers, setNetworkPeers] = useState([]);
@@ -812,6 +852,7 @@ export default function SekurexMessenger({
             let incomingSenderPublicKeyHex = null;
             let incomingRemoteMsgId = null;
             let incomingReplyTo = null;
+            let incomingGroup = null;
             let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
@@ -874,6 +915,9 @@ export default function SekurexMessenger({
                         text: String(parsed.replyTo.text || "").slice(0, 140)
                       };
                     }
+                    if (parsed.group && typeof parsed.group === "object" && parsed.group.id) {
+                      incomingGroup = parsed.group;
+                    }
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
                     const claimedKeyWs = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
                     if (!decMeta.authenticated && claimedKeyWs && ratchetMapRef.current[claimedKeyWs]) {
@@ -924,6 +968,7 @@ export default function SekurexMessenger({
               remoteId: incomingRemoteMsgId,
               readSent: false,
               sender: senderId,
+              senderName: incomingSenderName || null,
               isOutgoing: false,
               text: recoveredText,
               time: timeStr,
@@ -947,15 +992,16 @@ export default function SekurexMessenger({
               }
             };
 
-            // Match existing QR-paired contact synchronously by public key or sovereign ID (prevents duplicate "extra user" threads!)
-            const existingMatchWs = findMatchingSession(
-              sessionsRef.current,
-              senderId,
-              incomingSenderPublicKeyHex
-            );
-            const targetThreadId = existingMatchWs
-              ? existingMatchWs.id
-              : `peer_${incomingSenderPublicKeyHex || senderId}`;
+            // Route group fanout messages to their group thread; otherwise match 1:1 DM contact
+            const existingGroupWs = incomingGroup
+              ? sessionsRef.current.find((s) => s.isGroup && s.sovereignId === incomingGroup.id)
+              : null;
+            const existingMatchWs = incomingGroup
+              ? null
+              : findMatchingSession(sessionsRef.current, senderId, incomingSenderPublicKeyHex);
+            const targetThreadId = incomingGroup
+              ? (existingGroupWs ? existingGroupWs.id : `group_${incomingGroup.id}`)
+              : (existingMatchWs ? existingMatchWs.id : `peer_${incomingSenderPublicKeyHex || senderId}`);
             const isViewingThreadWs = isMobileScreenRef.current
               ? (isMobileChatOpenRef.current && activeSessionIdRef.current === targetThreadId)
               : activeSessionIdRef.current === targetThreadId;
@@ -985,6 +1031,50 @@ export default function SekurexMessenger({
             }
 
             setSessions((prev) => {
+              if (incomingGroup) {
+                const grpName = incomingGroup.name || "Group";
+                const grpMembers = Array.isArray(incomingGroup.members) ? incomingGroup.members : [];
+                const previewText = incomingAttachment
+                  ? (incomingAttachment.isImage ? "📷 Photo" : "📎 Attachment")
+                  : recoveredText;
+                const foundGrp = prev.find((s) => s.isGroup && s.sovereignId === incomingGroup.id);
+                if (foundGrp) {
+                  return prev.map((s) =>
+                    s.id === foundGrp.id
+                      ? {
+                          ...s,
+                          name: grpName,
+                          members: grpMembers.length > 0 ? grpMembers : (s.members || []),
+                          membersCount: Math.max(grpMembers.length, s.membersCount || 2),
+                          lastMessage: `${incomingSenderName || "Member"}: ${previewText}`,
+                          lastTime: timeStr,
+                          unreadCount: activeSessionIdRef.current === s.id ? 0 : (s.unreadCount || 0) + 1
+                        }
+                      : s
+                  );
+                }
+                const newGrpSession = {
+                  id: `group_${incomingGroup.id}`,
+                  name: grpName,
+                  isGroup: true,
+                  members: grpMembers,
+                  membersCount: Math.max(grpMembers.length, 2),
+                  avatarLetter: "#",
+                  avatarBg: "#1c2e42",
+                  sovereignId: incomingGroup.id,
+                  isVerified: true,
+                  isPinned: false,
+                  lastMessage: `${incomingSenderName || "Member"}: ${previewText}`,
+                  lastTime: timeStr,
+                  unreadCount: 1,
+                  safetyNumbers: deriveSafetyNumber(
+                    currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+                    incomingGroup.id
+                  ),
+                  ratchetState: getRatchetSummary(null)
+                };
+                return [newGrpSession, ...prev];
+              }
               const match = findMatchingSession(prev, senderId, incomingSenderPublicKeyHex);
               if (match) {
                 return prev.map((s) =>
@@ -1100,21 +1190,27 @@ export default function SekurexMessenger({
   }, [myQueueId, networkVersion]);
 
   // Fallback HTTP polling for blind queue offline messages across ALL active relays (burn-on-fetch)
+  // Adaptive interval: 10s safety-net when WebSocket is healthy, 3s fast poll when disconnected.
   useEffect(() => {
     if (!myQueueId || !currentUser) return;
-    const pollTimer = setInterval(async () => {
+    let cancelled = false;
+    let pollTimer = null;
+    const runPoll = async () => {
+      if (cancelled) return;
       try {
         const mode = getNetworkMode();
         let envelopes = [];
         if (mode === "hotspot" || mode === "custom") {
           const res = await fetch(`${getBaseUrl()}/api/v2/blind/fetch/${myQueueId}`);
-          if (!res.ok) return;
-          const fetchResult = await res.json();
-          envelopes = fetchResult.envelopes || [];
+          if (res.ok) {
+            const fetchResult = await res.json();
+            envelopes = fetchResult.envelopes || [];
+          }
         } else {
           const fetchResult = await relayPool.fetchEnvelopes(myQueueId);
-          if (!fetchResult.success) return;
-          envelopes = fetchResult.envelopes || [];
+          if (fetchResult.success) {
+            envelopes = fetchResult.envelopes || [];
+          }
         }
         if (envelopes && envelopes.length > 0) {
           for (const env of envelopes) {
@@ -1137,6 +1233,7 @@ export default function SekurexMessenger({
             let incomingSenderPublicKeyHex = null;
             let incomingRemoteMsgIdPoll = null;
             let incomingReplyToPoll = null;
+            let incomingGroupPoll = null;
             let decMeta = { authenticated: false, protocol: "X25519-Static-v2", dhStep: 0, msgNum: 0 };
 
             try {
@@ -1199,6 +1296,9 @@ export default function SekurexMessenger({
                         text: String(parsed.replyTo.text || "").slice(0, 140)
                       };
                     }
+                    if (parsed.group && typeof parsed.group === "object" && parsed.group.id) {
+                      incomingGroupPoll = parsed.group;
+                    }
                     // Anti-downgrade check: block unauthenticated v2 text messages from peers that already have an active v3 ratchet
                     const claimedKeyPoll = (parsed.senderPublicKeyHex || parsed.senderId || "").toLowerCase();
                     if (!decMeta.authenticated && claimedKeyPoll && ratchetMapRef.current[claimedKeyPoll]) {
@@ -1249,6 +1349,7 @@ export default function SekurexMessenger({
               remoteId: incomingRemoteMsgIdPoll,
               readSent: false,
               sender: senderId,
+              senderName: incomingSenderName || null,
               isOutgoing: false,
               text: recoveredText,
               time: timeStr,
@@ -1269,15 +1370,16 @@ export default function SekurexMessenger({
               }
             };
 
-            // Match existing QR-paired contact synchronously by public key or sovereign ID (prevents duplicate "extra user" threads!)
-            const existingMatchPoll = findMatchingSession(
-              sessionsRef.current,
-              senderId,
-              incomingSenderPublicKeyHex
-            );
-            const targetThreadId = existingMatchPoll
-              ? existingMatchPoll.id
-              : `peer_${incomingSenderPublicKeyHex || senderId}`;
+            // Route group fanout messages to their group thread; otherwise match 1:1 DM contact
+            const existingGroupPoll = incomingGroupPoll
+              ? sessionsRef.current.find((s) => s.isGroup && s.sovereignId === incomingGroupPoll.id)
+              : null;
+            const existingMatchPoll = incomingGroupPoll
+              ? null
+              : findMatchingSession(sessionsRef.current, senderId, incomingSenderPublicKeyHex);
+            const targetThreadId = incomingGroupPoll
+              ? (existingGroupPoll ? existingGroupPoll.id : `group_${incomingGroupPoll.id}`)
+              : (existingMatchPoll ? existingMatchPoll.id : `peer_${incomingSenderPublicKeyHex || senderId}`);
             const isViewingThreadPoll = isMobileScreenRef.current
               ? (isMobileChatOpenRef.current && activeSessionIdRef.current === targetThreadId)
               : activeSessionIdRef.current === targetThreadId;
@@ -1306,6 +1408,50 @@ export default function SekurexMessenger({
             }
 
             setSessions((prev) => {
+              if (incomingGroupPoll) {
+                const grpName = incomingGroupPoll.name || "Group";
+                const grpMembers = Array.isArray(incomingGroupPoll.members) ? incomingGroupPoll.members : [];
+                const previewText = incomingAttachment
+                  ? (incomingAttachment.isImage ? "📷 Photo" : "📎 Attachment")
+                  : recoveredText;
+                const foundGrp = prev.find((s) => s.isGroup && s.sovereignId === incomingGroupPoll.id);
+                if (foundGrp) {
+                  return prev.map((s) =>
+                    s.id === foundGrp.id
+                      ? {
+                          ...s,
+                          name: grpName,
+                          members: grpMembers.length > 0 ? grpMembers : (s.members || []),
+                          membersCount: Math.max(grpMembers.length, s.membersCount || 2),
+                          lastMessage: `${incomingSenderName || "Member"}: ${previewText}`,
+                          lastTime: timeStr,
+                          unreadCount: activeSessionIdRef.current === s.id ? 0 : (s.unreadCount || 0) + 1
+                        }
+                      : s
+                  );
+                }
+                const newGrpSession = {
+                  id: `group_${incomingGroupPoll.id}`,
+                  name: grpName,
+                  isGroup: true,
+                  members: grpMembers,
+                  membersCount: Math.max(grpMembers.length, 2),
+                  avatarLetter: "#",
+                  avatarBg: "#1c2e42",
+                  sovereignId: incomingGroupPoll.id,
+                  isVerified: true,
+                  isPinned: false,
+                  lastMessage: `${incomingSenderName || "Member"}: ${previewText}`,
+                  lastTime: timeStr,
+                  unreadCount: 1,
+                  safetyNumbers: deriveSafetyNumber(
+                    currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
+                    incomingGroupPoll.id
+                  ),
+                  ratchetState: getRatchetSummary(null)
+                };
+                return [newGrpSession, ...prev];
+              }
               const match = findMatchingSession(prev, senderId, incomingSenderPublicKeyHex);
               if (match) {
                 return prev.map((s) =>
@@ -1364,10 +1510,17 @@ export default function SekurexMessenger({
             });
           }
         }
-      } catch (err) {}
-    }, 3000);
+      } catch {}
+      if (!cancelled) {
+        pollTimer = setTimeout(runPoll, wsConnectedRef.current ? 10000 : 3000);
+      }
+    };
 
-    return () => clearInterval(pollTimer);
+    pollTimer = setTimeout(runPoll, 2000);
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+    };
   }, [myQueueId, currentUser, activeSessionId, networkVersion]);
 
   // Auto-scroll chat to bottom
@@ -2650,6 +2803,106 @@ export default function SekurexMessenger({
       let onChainAudit = { logged: false, reason: "Local client ledger" };
 
       try {
+        // Real E2EE Sender-Fanout Group Messaging (encrypts pairwise via Double Ratchet v3 for each member)
+        if (currentSession.isGroup) {
+          const allMembers = Array.isArray(currentSession.members) ? currentSession.members : [];
+          const myHexLower = (myPublicKeyHex || "").toLowerCase();
+          const recipients = allMembers.filter((m) => {
+            const mHex = (m?.publicKeyHex || "").toLowerCase();
+            return (mHex.length === 64 || m?.publicKeyBase64) && mHex !== myHexLower;
+          });
+
+          if (recipients.length === 0) {
+            setMessagesBySession((prev) => ({
+              ...prev,
+              [currentSessionId]: (prev[currentSessionId] || []).map((m) =>
+                m.id === msgId ? { ...m, status: "failed" } : m
+              )
+            }));
+            alert(`Group "${currentSession.name}" has no valid paired members. Delete this group and create a new one selecting at least 1 paired contact.`);
+            return;
+          }
+
+          const groupMeta = {
+            id: currentSession.sovereignId,
+            name: currentSession.name,
+            members: allMembers
+          };
+          const basePayload = {
+            msgId,
+            type: payloadOverride?.attachment ? "attachment" : (payloadOverride?.voiceNote ? "voice" : "text"),
+            text: textToSend,
+            senderId: defaultSovereignId,
+            senderName: currentUser?.name || currentUser?.alias || "Peer",
+            senderPublicKeyHex: currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : null),
+            group: groupMeta,
+            ...(replySnapshot ? { replyTo: { id: replySnapshot.id, sender: replySnapshot.sender, text: replySnapshot.text } } : {}),
+            attachment: payloadOverride?.attachment || null,
+            voiceNote: payloadOverride?.voiceNote || null,
+            timestamp: now.toISOString()
+          };
+          const groupRawPlaintext = JSON.stringify(basePayload);
+
+          let deliveredCount = 0;
+          let lastDigest = "";
+          for (const member of recipients) {
+            try {
+              let mPkB64 = member.publicKeyBase64;
+              if (!mPkB64 && member.publicKeyHex?.length === 64) {
+                mPkB64 = bufferToBase64(hexToBuffer(member.publicKeyHex));
+              }
+              if (!mPkB64) continue;
+              const mPkBytes = base64ToBuffer(mPkB64);
+              const mHex = bufferToHex(mPkBytes);
+              let encMember;
+              if (currentUser?.privateKeyBytes && myPublicKeyHex) {
+                const existingRatchet = getPeerRatchetState(mHex);
+                const drOut = ratchetEncryptMessage(
+                  currentUser.privateKeyBytes,
+                  myPublicKeyHex,
+                  mPkBytes,
+                  existingRatchet,
+                  groupRawPlaintext
+                );
+                encMember = drOut.envelope;
+                savePeerRatchetState(mHex, drOut.nextState);
+              } else {
+                encMember = await clientEncryptMessage(
+                  { id: member.id || mHex, sovereignId: member.id || mHex, publicKeyBytes: mPkBytes },
+                  groupRawPlaintext
+                );
+              }
+              if (encMember.meta?.sha256Hash) lastDigest = encMember.meta.sha256Hash;
+              const mQueueId = encMember.queue_id || deriveQueueId(mPkBytes);
+              const depRes = await relayPool.depositEnvelope(mQueueId, encMember.cipher_blob);
+              if (depRes?.success) deliveredCount += 1;
+            } catch (memberErr) {
+              console.warn("Group fanout member send failed:", member?.name, memberErr);
+            }
+          }
+
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [currentSessionId]: (prev[currentSessionId] || []).map((m) =>
+              m.id === msgId
+                ? {
+                    ...m,
+                    status: deliveredCount > 0 ? "sent" : "failed",
+                    meta: {
+                      ...m.meta,
+                      sha256Hash: lastDigest,
+                      protocol: "X25519-DoubleRatchet-v3-GroupFanout",
+                      authenticated: true,
+                      groupRecipients: recipients.length,
+                      groupDelivered: deliveredCount
+                    }
+                  }
+                : m
+            )
+          }));
+          return;
+        }
+
         // Resolve peer public key from session state
         let peerPkBase64 = currentSession.publicKeyBase64;
         if (!peerPkBase64 && currentSession.publicKeyHex) {
@@ -2827,60 +3080,72 @@ export default function SekurexMessenger({
     });
   };
 
-  // Handle Encrypted Multi-Photo / File Upload with Client-Side Auto-Compression
-  const handleFileUpload = (e) => {
+  // Handle Encrypted Multi-Photo / File Upload sequentially (prevents mobile lag & dropped photos)
+  const handleFileUpload = async (e) => {
     const files = Array.from(e.target.files || []).slice(0, 10);
+    e.target.value = "";
     if (files.length === 0) return;
 
-    files.forEach((file) => {
-      if (file.type.startsWith("image/")) {
+    const readFileAsDataUrl = (file) =>
+      new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = (event) => {
-          const img = new Image();
-          img.onload = () => {
-            const maxDim = 1024;
-            let width = img.width;
-            let height = img.height;
-            if (width > maxDim || height > maxDim) {
-              if (width > height) {
-                height = Math.round((height * maxDim) / width);
-                width = maxDim;
-              } else {
-                width = Math.round((width * maxDim) / height);
-                height = maxDim;
-              }
-            }
-            const canvas = document.createElement("canvas");
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext("2d");
-            ctx.drawImage(img, 0, 0, width, height);
-            const compressedDataUrl = canvas.toDataURL("image/jpeg", 0.75);
-
-            handleSendMessage({
-              text: "",
-              attachment: {
-                name: file.name,
-                size: Math.round(compressedDataUrl.length * 0.75),
-                type: "image/jpeg",
-                isImage: true,
-                url: compressedDataUrl
-              }
-            });
-          };
-          img.src = event.target.result;
-        };
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error("Read failed"));
         reader.readAsDataURL(file);
-      } else {
-        // Relay hard limit is 10 MB Base64 (~7 MB raw binary file)
-        if (file.size > 7 * 1024 * 1024) {
-          alert(`"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max video/audio/file size is 7 MB on the blind relay.`);
-          return;
-        }
-        const isVideo = file.type.startsWith("video/");
-        const isAudio = file.type.startsWith("audio/");
-        const reader = new FileReader();
-        reader.onload = () => {
+      });
+
+    const compressImageDataUrl = (dataUrl) =>
+      new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1024;
+          let width = img.width;
+          let height = img.height;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", 0.72));
+        };
+        img.onerror = () => reject(new Error("Image decode failed"));
+        img.src = dataUrl;
+      });
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      try {
+        if (file.type.startsWith("image/")) {
+          const rawUrl = await readFileAsDataUrl(file);
+          const compressedDataUrl = await compressImageDataUrl(rawUrl);
+          handleSendMessage({
+            text: "",
+            attachment: {
+              name: file.name,
+              size: Math.round(compressedDataUrl.length * 0.75),
+              type: "image/jpeg",
+              isImage: true,
+              url: compressedDataUrl
+            }
+          });
+        } else {
+          // Relay hard limit is 10 MB Base64 (~7 MB raw binary file)
+          if (file.size > 7 * 1024 * 1024) {
+            alert(`"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max video/audio/file size is 7 MB on the blind relay.`);
+            continue;
+          }
+          const isVideo = file.type.startsWith("video/");
+          const isAudio = file.type.startsWith("audio/");
+          const dataUrl = await readFileAsDataUrl(file);
           handleSendMessage({
             text: isVideo || isAudio ? "" : `📎 File: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`,
             attachment: {
@@ -2890,14 +3155,19 @@ export default function SekurexMessenger({
               isImage: false,
               isVideo,
               isAudio,
-              url: reader.result
+              url: dataUrl
             }
           });
-        };
-        reader.readAsDataURL(file);
+        }
+        // Yield briefly between multiple attachments so UI stays smooth & relay receives cleanly
+        if (i < files.length - 1) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      } catch (err) {
+        console.warn("Attachment prepare error:", file?.name, err);
+        alert(`Could not prepare "${file?.name || "file"}": ${err.message || "Unknown error"}`);
       }
-    });
-    e.target.value = "";
+    }
   };
 
   // Helper to reliably convert Base64/Data URL to a binary Blob
@@ -3392,31 +3662,57 @@ export default function SekurexMessenger({
       }
     } else {
       if (!newGroupName.trim()) return;
-      const groupId = `grp_${Math.random().toString(16).slice(2, 10)}`;
+      const memberPeers = sessions
+        .filter((s) => !s.isGroup && selectedGroupMembers.includes(s.id))
+        .map((s) => {
+          const pkHex = s.publicKeyHex || (s.publicKeyBase64 ? bufferToHex(base64ToBuffer(s.publicKeyBase64)) : "");
+          const pkB64 = s.publicKeyBase64 || (pkHex.length === 64 ? bufferToBase64(hexToBuffer(pkHex)) : "");
+          return {
+            id: s.sovereignId || pkHex,
+            name: s.name || "Member",
+            publicKeyHex: pkHex,
+            publicKeyBase64: pkB64
+          };
+        })
+        .filter((m) => m.publicKeyHex.length === 64 || m.publicKeyBase64);
+
+      if (memberPeers.length === 0) {
+        alert("Select at least 1 paired contact with a valid encryption key to create a group.");
+        return;
+      }
+
+      const myPkHexSelf = currentUser?.publicKeyHex || (currentUser?.publicKeyBytes ? bufferToHex(currentUser.publicKeyBytes) : "");
+      const myPkB64Self = myPkHexSelf.length === 64 ? bufferToBase64(hexToBuffer(myPkHexSelf)) : "";
+      const fullMembers = [
+        {
+          id: defaultSovereignId,
+          name: currentUser?.name || currentUser?.alias || "Me",
+          publicKeyHex: myPkHexSelf,
+          publicKeyBase64: myPkB64Self
+        },
+        ...memberPeers
+      ];
+
+      const groupId = `grp_${Math.random().toString(16).slice(2, 10)}${Date.now().toString(16).slice(-4)}`;
       const newGroup = {
-        id: `group_${Date.now()}`,
+        id: `group_${groupId}`,
         name: newGroupName.trim(),
         isGroup: true,
-        membersCount: selectedGroupMembers.length + 1,
+        members: fullMembers,
+        membersCount: fullMembers.length,
         avatarLetter: "#",
         avatarBg: "#1c2e42",
         sovereignId: groupId,
         isVerified: true,
         isPinned: false,
-        lastMessage: `Group "${newGroupName.trim()}" created with pairwise ratchets`,
+        lastMessage: `Group "${newGroupName.trim()}" ready (${fullMembers.length} members)`,
         lastTime: "Just now",
         unreadCount: 0,
-        publicKeyHex: "04grp" + Math.random().toString(16).slice(2, 30),
         safetyNumbers: deriveSafetyNumber(
           currentUser?.publicKeyHex || currentUser?.publicKeyBytes || currentUser?.sovereignId,
           groupId
         ),
-        ratchetState: {
-          step: 1,
-          rootKey: "0xgrp" + Math.random().toString(16).slice(2, 10),
-          sendingChain: "0xgrp_send",
-          receivingChain: "0xgrp_recv"
-        }
+        ratchetState: getRatchetSummary(null)
       };
       setSessions((prev) => [newGroup, ...prev]);
       setActiveSessionId(newGroup.id);
@@ -4656,6 +4952,13 @@ export default function SekurexMessenger({
                     cursor: "pointer"
                   }}
                 >
+                  {/* Sender label inside Group Chats */}
+                  {activeSession.isGroup && !isOutgoing && msg.senderName && (
+                    <div style={{ fontSize: "11px", fontWeight: "700", color: "#18c973", marginBottom: "3px" }}>
+                      {msg.senderName}
+                    </div>
+                  )}
+
                   {/* Quoted Reply Preview */}
                   {msg.replyTo && (
                     <div

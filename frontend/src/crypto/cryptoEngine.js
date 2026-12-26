@@ -58,17 +58,18 @@ export function fillRandomBytes(bytes) {
   return bytes;
 }
 
-// Utility: Uint8Array / Buffer to Base64
+// Utility: Uint8Array / Buffer to Base64 (chunked to avoid O(n^2) string concat on large media)
 export function bufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const CHUNK_SIZE = 0x8000;
+  const parts = [];
+  for (let i = 0; i < bytes.byteLength; i += CHUNK_SIZE) {
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK_SIZE)));
   }
-  return typeof btoa === "function" ? btoa(binary) : window.btoa(binary);
+  return typeof btoa === "function" ? btoa(parts.join("")) : window.btoa(parts.join(""));
 }
 
 // Utility: Base64 to Uint8Array

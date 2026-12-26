@@ -259,14 +259,26 @@ async def blind_deposit(entry: BlindDepositIn) -> BlindDepositOut:
         "created_at": int(now),
     }
 
-    # 1. Attempt immediate delivery over active WebSocket
+    # 1. Attempt immediate delivery over active WebSocket.
+    # For large media envelopes (> 64 KB, e.g. photos/videos/audio), also buffer briefly in SQLite
+    # (10 min TTL) so a half-open or lagged mobile WebSocket frame never silently drops a photo.
+    # Clients deduplicate by ciphertext fingerprint and burn on fetch.
+    blob_size = len(entry.cipher_blob.encode("utf-8"))
     if manager.is_queue_active(clean_qid):
         pushed = await manager.push_to_queue(clean_qid, envelope_payload)
-        if pushed:
+        if pushed and blob_size <= 65536:
             return BlindDepositOut(
                 status="delivered",
                 queue_id=clean_qid,
                 delivery_mode="realtime_websocket",
+                timestamp=now,
+            )
+        if pushed and blob_size > 65536:
+            db.deposit(clean_qid, entry.cipher_blob, min(max(entry.ttl or 600, 60), 600))
+            return BlindDepositOut(
+                status="delivered",
+                queue_id=clean_qid,
+                delivery_mode="realtime_websocket_buffered",
                 timestamp=now,
             )
 
