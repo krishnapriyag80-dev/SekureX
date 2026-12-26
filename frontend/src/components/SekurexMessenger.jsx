@@ -6247,48 +6247,18 @@ export default function SekurexMessenger({
       {/* ========================================================== */}
       {showPrivacyVault && (
         <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0, 0, 0, 0.85)",
-            backdropFilter: "blur(10px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 120,
-            padding: "20px"
-          }}
+          className="vault-modal-backdrop"
           onClick={() => setShowPrivacyVault(false)}
         >
           <div
-            style={{
-              width: "100%",
-              maxWidth: "880px",
-              height: "85vh",
-              background: "#181e29",
-              border: "1px solid rgba(255, 255, 255, 0.1)",
-              borderRadius: "20px",
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-              boxShadow: "0 25px 60px rgba(0, 0, 0, 0.9)"
-            }}
+            className="vault-modal-dialog"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div
-              style={{
-                padding: "16px 24px",
-                background: "#12161f",
-                borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between"
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <ShieldCheck size={22} color="#18c973" />
-                <div>
+            <div className="vault-modal-header">
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                <ShieldCheck size={22} color="#18c973" style={{ flexShrink: 0 }} />
+                <div style={{ minWidth: 0 }}>
                   <h2 style={{ fontSize: "17px", fontWeight: "800", color: "#ffffff" }}>
                     Privacy & Security Vault
                   </h2>
@@ -6299,21 +6269,14 @@ export default function SekurexMessenger({
               </div>
               <button
                 onClick={() => setShowPrivacyVault(false)}
-                style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer" }}
+                style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", flexShrink: 0 }}
               >
                 <X size={20} />
               </button>
             </div>
 
             {/* Navigation Tabs */}
-            <div
-              style={{
-                display: "flex",
-                background: "#181e29",
-                borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-                overflowX: "auto"
-              }}
-            >
+            <div className="vault-tabs">
               {[
                 { id: "privacy", label: "Privacy Controls", icon: Sliders },
                 { id: "crypto", label: "Curve25519 & AES-GCM", icon: Key },
@@ -6352,7 +6315,7 @@ export default function SekurexMessenger({
             </div>
 
             {/* Tab Body */}
-            <div style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
+            <div className="vault-modal-body">
               {/* TAB 1: PRIVACY CONTROLS (100% real, persisted settings — zero fake toggles) */}
               {vaultActiveTab === "privacy" && (
                 <div>
@@ -6520,19 +6483,11 @@ export default function SekurexMessenger({
 
               {/* TAB 5: TELEMETRY & DUAL-RELAY MESH */}
               {vaultActiveTab === "telemetry" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "18px", minWidth: 0 }}>
                   {/* Dual-Relay Mesh Card */}
-                  <div
-                    style={{
-                      background: "linear-gradient(135deg, rgba(14, 26, 38, 0.95) 0%, rgba(9, 18, 28, 0.95) 100%)",
-                      border: "1px solid rgba(24, 201, 115, 0.3)",
-                      borderRadius: "16px",
-                      padding: "20px",
-                      boxShadow: "0 10px 30px rgba(0, 0, 0, 0.5)"
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                  <div className="vault-relay-card">
+                    <div className="vault-relay-header">
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: "1 1 200px" }}>
                         <div
                           style={{
                             width: "36px",
@@ -6542,12 +6497,13 @@ export default function SekurexMessenger({
                             border: "1px solid rgba(24, 201, 115, 0.35)",
                             display: "flex",
                             alignItems: "center",
-                            justifyContent: "center"
+                            justifyContent: "center",
+                            flexShrink: 0
                           }}
                         >
                           <Activity size={18} color="#18c973" />
                         </div>
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <h4 style={{ fontSize: "15px", fontWeight: "800", color: "#ffffff" }}>
                             2-Relay Active Failover Architecture
                           </h4>
@@ -6567,7 +6523,9 @@ export default function SekurexMessenger({
                           padding: "4px 12px",
                           fontSize: "11px",
                           fontWeight: "700",
-                          color: wsConnected ? "#10b981" : "#fbbf24"
+                          color: wsConnected ? "#10b981" : "#fbbf24",
+                          flexShrink: 0,
+                          whiteSpace: "nowrap"
                         }}
                       >
                         <span
@@ -6583,34 +6541,27 @@ export default function SekurexMessenger({
                     </div>
 
                     {/* Honest Active Failover Topology */}
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(3, 1fr)",
-                        gap: "12px",
-                        marginBottom: "16px"
-                      }}
-                    >
-                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
+                    <div className="vault-relay-grid">
+                      <div className="vault-relay-node" style={{ border: "1px solid rgba(255, 255, 255, 0.08)" }}>
                         <div style={{ fontSize: "10.5px", color: "#18c973", fontWeight: "700" }}>DEVICE (E2EE)</div>
                         <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>Local Enclave</div>
                         <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>X25519 Double Ratchet v3</div>
                       </div>
 
-                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(24, 201, 115, 0.25)" }}>
+                      <div className="vault-relay-node" style={{ border: "1px solid rgba(24, 201, 115, 0.25)" }}>
                         <div style={{ fontSize: "10.5px", color: "#10b981", fontWeight: "700" }}>RELAY #1 (PRIMARY)</div>
-                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>sekurex.onrender.com</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }} className="vault-wrap-anywhere">sekurex.onrender.com</div>
                         <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Blind Queue • Burn-on-Fetch</div>
                       </div>
 
-                      <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(24, 201, 115, 0.25)" }}>
+                      <div className="vault-relay-node" style={{ border: "1px solid rgba(24, 201, 115, 0.25)" }}>
                         <div style={{ fontSize: "10.5px", color: "#4ade80", fontWeight: "700" }}>RELAY #2 (BACKUP)</div>
-                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>sekurex-relay-2.onrender.com</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }} className="vault-wrap-anywhere">sekurex-relay-2.onrender.com</div>
                         <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Auto-Failover • Parallel Poll</div>
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11.5px", color: "#94a3b8", flexWrap: "wrap", gap: "8px" }}>
+                    <div className="vault-relay-meta">
                       <span>Relay Plaintext: <strong style={{ color: "#10b981" }}>Zero</strong></span>
                       <span>IP Anonymity: <strong style={{ color: "#fbbf24" }}>Not Onion-Routed (use Orbot/Tor)</strong></span>
                       <span>Custom / Hotspot Relay: <strong style={{ color: "#10b981" }}>Supported</strong></span>

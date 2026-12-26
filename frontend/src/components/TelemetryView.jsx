@@ -51,14 +51,14 @@ export default function TelemetryView({ relayStatus, blockchainStatus }) {
   };
 
   return (
-    <div style={styles.container} className="animate-slide-up">
+    <div className="vault-view-container animate-slide-up">
       {/* Header */}
-      <div style={styles.header}>
-        <div style={styles.headerTitleRow}>
+      <div className="vault-header-row">
+        <div className="vault-header-title">
           <div style={styles.iconBox}>
-            <Activity size={24} color="#38bdf8" />
+            <Activity size={22} color="#38bdf8" />
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h2 style={styles.title}>Network & Cryptographic Telemetry</h2>
             <p style={styles.subtitle}>
               Live performance metrics, cryptographic compliance, and queue diagnostics
@@ -77,7 +77,7 @@ export default function TelemetryView({ relayStatus, blockchainStatus }) {
       </div>
 
       {/* Primary KPI Grid */}
-      <div style={styles.kpiGrid}>
+      <div className="vault-telemetry-kpi">
         <div style={styles.kpiCard}>
           <div style={styles.kpiTopRow}>
             <span style={styles.kpiLabel}>Cryptographic Standard</span>
@@ -149,35 +149,47 @@ export default function TelemetryView({ relayStatus, blockchainStatus }) {
       <div style={styles.specCard}>
         <h3 style={styles.specHeading}>Cryptographic Invariant Verification</h3>
         <div style={styles.specList}>
-          <div style={styles.specRow}>
-            <div style={styles.specDot} />
-            <span style={styles.specName}>Curve25519 (X25519) Public Key</span>
-            <span style={styles.specValueMono}>32 Bytes (64 Hex Characters - Instant QR Scan)</span>
+          <div className="vault-telemetry-spec-row">
+            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+              <div style={{ ...styles.specDot, flexShrink: 0 }} />
+              <span style={styles.specName}>Curve25519 (X25519) Public Key</span>
+            </div>
+            <span style={styles.specValueMono} className="vault-spec-val">32 Bytes (64 Hex Characters - Instant QR Scan)</span>
           </div>
-          <div style={styles.specRow}>
-            <div style={styles.specDot} />
-            <span style={styles.specName}>Curve25519 (X25519) Private Key</span>
-            <span style={styles.specValueMono}>32 Bytes (Zero Server Persistence)</span>
+          <div className="vault-telemetry-spec-row">
+            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+              <div style={{ ...styles.specDot, flexShrink: 0 }} />
+              <span style={styles.specName}>Curve25519 (X25519) Private Key</span>
+            </div>
+            <span style={styles.specValueMono} className="vault-spec-val">32 Bytes (Zero Server Persistence)</span>
           </div>
-          <div style={styles.specRow}>
-            <div style={styles.specDot} />
-            <span style={styles.specName}>Ephemeral Public Key</span>
-            <span style={styles.specValueMono}>32 Bytes (Fresh Diffie-Hellman Key per Envelope)</span>
+          <div className="vault-telemetry-spec-row">
+            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+              <div style={{ ...styles.specDot, flexShrink: 0 }} />
+              <span style={styles.specName}>Ephemeral Public Key</span>
+            </div>
+            <span style={styles.specValueMono} className="vault-spec-val">32 Bytes (Fresh Diffie-Hellman Key per Envelope)</span>
           </div>
-          <div style={styles.specRow}>
-            <div style={styles.specDot} />
-            <span style={styles.specName}>Zero-Knowledge Blind Queue ID</span>
-            <span style={styles.specValueMono}>32 Hex Characters (SHA-256 Recipient Hash)</span>
+          <div className="vault-telemetry-spec-row">
+            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+              <div style={{ ...styles.specDot, flexShrink: 0 }} />
+              <span style={styles.specName}>Zero-Knowledge Blind Queue ID</span>
+            </div>
+            <span style={styles.specValueMono} className="vault-spec-val">32 Hex Characters (SHA-256 Recipient Hash)</span>
           </div>
-          <div style={styles.specRow}>
-            <div style={styles.specDot} />
-            <span style={styles.specName}>Initialization Vector (IV)</span>
-            <span style={styles.specValueMono}>12 Bytes (96-Bit Single-Use Nonce)</span>
+          <div className="vault-telemetry-spec-row">
+            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+              <div style={{ ...styles.specDot, flexShrink: 0 }} />
+              <span style={styles.specName}>Initialization Vector (IV)</span>
+            </div>
+            <span style={styles.specValueMono} className="vault-spec-val">12 Bytes (96-Bit Single-Use Nonce)</span>
           </div>
-          <div style={styles.specRow}>
-            <div style={styles.specDot} />
-            <span style={styles.specName}>EVM Non-Repudiation Digest</span>
-            <span style={styles.specValueMono}>32 Bytes (SHA-256 Digest of Ciphertext Bundle)</span>
+          <div className="vault-telemetry-spec-row">
+            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+              <div style={{ ...styles.specDot, flexShrink: 0 }} />
+              <span style={styles.specName}>EVM Non-Repudiation Digest</span>
+            </div>
+            <span style={styles.specValueMono} className="vault-spec-val">32 Bytes (SHA-256 Digest of Ciphertext Bundle)</span>
           </div>
         </div>
       </div>
@@ -208,14 +220,15 @@ const styles = {
     gap: "16px"
   },
   iconBox: {
-    width: "48px",
-    height: "48px",
+    width: "42px",
+    height: "42px",
     borderRadius: "14px",
     background: "rgba(56, 189, 248, 0.12)",
     border: "1px solid rgba(56, 189, 248, 0.3)",
     display: "flex",
     alignItems: "center",
-    justifyContent: "center"
+    justifyContent: "center",
+    flexShrink: 0
   },
   title: {
     fontSize: "22px",
@@ -267,10 +280,11 @@ const styles = {
     color: "#94a3b8"
   },
   kpiVal: {
-    fontSize: "24px",
+    fontSize: "21px",
     fontWeight: "800",
     color: "#f8fafc",
-    fontFamily: "var(--font-mono)"
+    fontFamily: "var(--font-mono)",
+    overflowWrap: "anywhere"
   },
   kpiSub: {
     fontSize: "11px",
@@ -364,6 +378,7 @@ const styles = {
   specValueMono: {
     fontFamily: "var(--font-mono)",
     color: "#38bdf8",
-    fontSize: "11.5px"
+    fontSize: "11.5px",
+    overflowWrap: "anywhere"
   }
 };

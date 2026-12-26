@@ -113,14 +113,14 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
   const isConnected = blockchainStatus?.connected;
 
   return (
-    <div style={styles.container} className="animate-slide-up">
+    <div className="vault-view-container animate-slide-up">
       {/* Header */}
-      <div style={styles.header}>
-        <div style={styles.headerTitleRow}>
+      <div className="vault-header-row">
+        <div className="vault-header-title">
           <div style={styles.iconBox}>
-            <FileText size={24} color="#f59e0b" />
+            <FileText size={22} color="#f59e0b" />
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h2 style={styles.title}>Immutable On-Chain Audit Ledger</h2>
             <p style={styles.subtitle}>
               Zero-knowledge SHA-256 digests anchored to KeyRegistry.sol for non-repudiation
@@ -129,19 +129,20 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
         </div>
 
         <div style={styles.ruleBadge}>
-          <ShieldCheck size={13} color="#10b981" />
+          <ShieldCheck size={13} color="#10b981" style={{ flexShrink: 0 }} />
           <span>Inviolable Rule: Zero Plaintext on Blockchain</span>
         </div>
       </div>
 
       {/* Contract & Network Telemetry Pill */}
-      <div style={styles.telemetryBar}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+      <div className="vault-audit-telemetry">
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", minWidth: 0, flex: "1 1 220px" }}>
           <span style={{
             ...styles.dotIndicator,
-            background: isConnected ? "#10b981" : "#f59e0b"
+            background: isConnected ? "#10b981" : "#f59e0b",
+            flexShrink: 0
           }} />
-          <span style={styles.telemetryText}>
+          <span style={styles.telemetryText} className="vault-wrap-anywhere">
             KeyRegistry Contract: <code style={styles.monoCode}>{blockchainStatus?.contractAddress || "0x5FbDB2315678afecb367f032d93F642f64180aa3"}</code>
           </span>
           {blockchainStatus?.explorerContractUrl && (
@@ -149,7 +150,7 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
               href={blockchainStatus.explorerContractUrl}
               target="_blank"
               rel="noreferrer"
-              style={{ color: "#10b981", fontSize: "11px", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "3px" }}
+              style={{ color: "#10b981", fontSize: "11px", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "3px", flexShrink: 0 }}
             >
               <span>Explorer</span>
               <ExternalLink size={11} />
@@ -224,9 +225,9 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
       )}
 
       {/* Filter / Search Bar with Verify Chain Action */}
-      <div style={styles.searchBar}>
+      <div className="vault-audit-search-bar">
         <div style={styles.searchWrapper}>
-          <Search size={14} color="#64748b" />
+          <Search size={14} color="#64748b" style={{ flexShrink: 0 }} />
           <input
             type="text"
             placeholder="Filter by SHA-256 Hash or Peer..."
@@ -235,7 +236,7 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
             style={styles.searchInput}
           />
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div className="vault-audit-search-actions">
           <button
             onClick={handleVerifyFullChain}
             disabled={isAuditingChain}
@@ -243,7 +244,7 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
               background: isAuditingChain ? "rgba(0, 240, 255, 0.2)" : "#00f0ff",
               border: "none",
               borderRadius: "10px",
-              padding: "8px 16px",
+              padding: "8px 14px",
               color: "#05131e",
               fontWeight: "800",
               fontSize: "12px",
@@ -251,11 +252,12 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
               display: "flex",
               alignItems: "center",
               gap: "6px",
-              boxShadow: "0 0 16px rgba(0, 240, 255, 0.3)"
+              boxShadow: "0 0 16px rgba(0, 240, 255, 0.3)",
+              whiteSpace: "nowrap"
             }}
           >
-            <ShieldCheck size={14} />
-            <span>{isAuditingChain ? "Auditing Chain..." : "⚡ Verify Chain Integrity"}</span>
+            <ShieldCheck size={14} style={{ flexShrink: 0 }} />
+            <span>{isAuditingChain ? "Auditing Chain..." : "Verify Chain Integrity"}</span>
           </button>
           <span style={styles.recordCount}>{filteredEntries.length} Records in Session</span>
         </div>
@@ -263,12 +265,12 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
 
       {/* Ledger Table */}
       <div style={styles.tableCard}>
-        <div style={styles.tableHead}>
-          <span style={{ width: "22%" }}>Ciphertext SHA-256 Digest</span>
-          <span style={{ width: "22%" }}>Sender & Recipient</span>
-          <span style={{ width: "26%" }}>On-Chain TX / Status</span>
-          <span style={{ width: "16%" }}>Block Timestamp</span>
-          <span style={{ width: "14%", textAlign: "right" }}>Live Verification</span>
+        <div className="vault-audit-head">
+          <span>Ciphertext SHA-256 Digest</span>
+          <span>Sender & Recipient</span>
+          <span>On-Chain TX / Status</span>
+          <span>Block Timestamp</span>
+          <span style={{ textAlign: "right" }}>Live Verification</span>
         </div>
 
         <div style={styles.tableBody}>
@@ -295,21 +297,27 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
               const recipientName = entry.meta?.recipient?.name || entry.recipient?.name || (entry.isOutgoing ? "Peer" : "You");
 
               return (
-                <div key={entry.id || idx} style={styles.tableRow}>
+                <div key={entry.id || idx} className="vault-audit-row">
                   {/* 1. SHA-256 Hash */}
-                  <div style={{ width: "22%", display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={styles.hashText}>{hash.slice(0, 10)}...{hash.slice(-8)}</span>
-                    <button style={styles.copyBtn} onClick={() => handleCopy(hash)} title="Copy full 32-byte SHA-256 digest">
-                      {copiedHash === hash ? (
-                        <Check size={11} color="#10b981" />
-                      ) : (
-                        <Copy size={11} color="#64748b" />
-                      )}
-                    </button>
+                  <div className="vault-audit-cell">
+                    <span className="vault-audit-mobile-label">Ciphertext SHA-256 Digest</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+                      <span style={{ ...styles.hashText, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {hash.slice(0, 10)}...{hash.slice(-6)}
+                      </span>
+                      <button style={{ ...styles.copyBtn, flexShrink: 0 }} onClick={() => handleCopy(hash)} title="Copy full 32-byte SHA-256 digest">
+                        {copiedHash === hash ? (
+                          <Check size={12} color="#10b981" />
+                        ) : (
+                          <Copy size={12} color="#64748b" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* 2. Peers */}
-                  <div style={{ width: "22%", display: "flex", flexDirection: "column", gap: "2px" }}>
+                  <div className="vault-audit-cell" style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <span className="vault-audit-mobile-label">Sender & Recipient</span>
                     <span style={styles.peerText}>
                       From: <strong style={{ color: "#f8fafc" }}>{senderName}</strong>
                     </span>
@@ -319,10 +327,11 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
                   </div>
 
                   {/* 3. On-Chain Status */}
-                  <div style={{ width: "26%", display: "flex", flexDirection: "column", gap: "3px" }}>
+                  <div className="vault-audit-cell" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <span className="vault-audit-mobile-label">On-Chain TX / Status</span>
                     {isLogged ? (
                       <>
-                        <div style={styles.statusBadgeRow}>
+                        <div style={{ ...styles.statusBadgeRow, flexWrap: "wrap" }}>
                           <span style={styles.verifiedTag}>
                             <CheckCircle2 size={11} color="#10b981" />
                             <span>Block #{onChain.blockNumber || 1}</span>
@@ -344,7 +353,7 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
                         </span>
                       </>
                     ) : (
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                         <span style={styles.standbyTag}>
                           <span>Local Audit Ready</span>
                         </span>
@@ -362,7 +371,8 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
                   </div>
 
                   {/* 4. Timestamp */}
-                  <div style={{ width: "16%" }}>
+                  <div className="vault-audit-cell">
+                    <span className="vault-audit-mobile-label">Block Timestamp</span>
                     <span style={styles.timeText}>
                       {new Date((entry.timestamp || entry.meta?.timestamp || Date.now() / 1000) * (entry.timestamp > 10000000000 ? 1 : 1000)).toLocaleString([], {
                         month: "short",
@@ -374,12 +384,13 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
                   </div>
 
                   {/* 5. Live Verification Action */}
-                  <div style={{ width: "14%", textAlign: "right" }}>
+                  <div className="vault-audit-cell vault-audit-action">
+                    <span className="vault-audit-mobile-label">Live Verification</span>
                     {vResult ? (
                       vResult.verified ? (
                         <span style={styles.verifiedPill} title={`Contract verified at ${vResult.timestamp}`}>
                           <CheckCircle2 size={12} color="#10b981" />
-                          <span>Verified On-Chain</span>
+                          <span>Verified</span>
                         </span>
                       ) : (
                         <button style={styles.verifyBtn} onClick={() => handleVerifyOnChain(hash)}>
@@ -429,14 +440,15 @@ const styles = {
     gap: "14px"
   },
   iconBox: {
-    width: "44px",
-    height: "44px",
+    width: "42px",
+    height: "42px",
     borderRadius: "12px",
     background: "rgba(245, 158, 11, 0.12)",
     border: "1px solid rgba(245, 158, 11, 0.3)",
     display: "flex",
     alignItems: "center",
-    justifyContent: "center"
+    justifyContent: "center",
+    flexShrink: 0
   },
   title: {
     fontSize: "20px",
@@ -527,11 +539,13 @@ const styles = {
     outline: "none",
     color: "#ffffff",
     fontSize: "12.5px",
-    width: "100%"
+    width: "100%",
+    minWidth: 0
   },
   recordCount: {
     fontSize: "12px",
-    color: "#64748b"
+    color: "#64748b",
+    whiteSpace: "nowrap"
   },
   tableCard: {
     background: "rgba(15, 23, 42, 0.6)",

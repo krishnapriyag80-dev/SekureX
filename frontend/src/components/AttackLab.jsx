@@ -179,14 +179,14 @@ export default function AttackLab({ currentUser }) {
   };
 
   return (
-    <div style={styles.container} className="animate-slide-up">
+    <div className="vault-view-container animate-slide-up">
       {/* Header */}
-      <div style={styles.header}>
-        <div style={styles.headerTitleRow}>
+      <div className="vault-header-row">
+        <div className="vault-header-title">
           <div style={styles.iconBox}>
-            <FlaskConical size={24} color="#f43f5e" />
+            <FlaskConical size={22} color="#f43f5e" />
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h2 style={styles.title}>Attack Simulation & Stress Lab</h2>
             <p style={styles.subtitle}>
               Live adversarial testing against Curve25519 (X25519) and AES-256-GCM AEAD primitives
@@ -196,7 +196,7 @@ export default function AttackLab({ currentUser }) {
       </div>
 
       {/* Vector Selector Cards */}
-      <div style={styles.vectorsGrid}>
+      <div className="vault-attack-grid">
         {attacks.map((atk) => {
           const isSelected = selectedAttack === atk.id;
           return (
@@ -223,8 +223,8 @@ export default function AttackLab({ currentUser }) {
       </div>
 
       {/* Action Bar */}
-      <div style={styles.actionBar}>
-        <div style={styles.actionLeft}>
+      <div className="vault-attack-bar">
+        <div className="vault-attack-left">
           <span style={styles.targetLabel}>Target Algorithm:</span>
           <span style={styles.targetVal}>Curve25519 (X25519) + AES-256-GCM</span>
         </div>
@@ -279,13 +279,13 @@ export default function AttackLab({ currentUser }) {
 
       {/* Live Terminal Log */}
       <div style={styles.terminal}>
-        <div style={styles.terminalHeader}>
-          <div style={styles.terminalDotRow}>
+        <div className="vault-attack-terminal-header">
+          <div style={{ ...styles.terminalDotRow, flexShrink: 0 }}>
             <span style={{ ...styles.terminalDot, background: "#f43f5e" }} />
             <span style={{ ...styles.terminalDot, background: "#f59e0b" }} />
             <span style={{ ...styles.terminalDot, background: "#10b981" }} />
           </div>
-          <span style={styles.terminalTitle}>SECURITY_OPERATIONS_TERMINAL • LIVE EXECUTION</span>
+          <span className="vault-attack-terminal-title">SECURITY_OPERATIONS_TERMINAL • LIVE EXECUTION</span>
         </div>
         <div style={styles.terminalBody}>
           {logs.length === 0 ? (
@@ -326,14 +326,15 @@ const styles = {
     gap: "16px"
   },
   iconBox: {
-    width: "48px",
-    height: "48px",
+    width: "42px",
+    height: "42px",
     borderRadius: "14px",
     background: "rgba(244, 63, 94, 0.12)",
     border: "1px solid rgba(244, 63, 94, 0.3)",
     display: "flex",
     alignItems: "center",
-    justifyContent: "center"
+    justifyContent: "center",
+    flexShrink: 0
   },
   title: {
     fontSize: "22px",

@@ -111,14 +111,14 @@ export default function KeyRegistryView({
   const explorerContractUrl = blockchainStatus?.explorerContractUrl;
 
   return (
-    <div style={styles.container} className="animate-slide-up">
+    <div className="vault-view-container animate-slide-up">
       {/* Header */}
-      <div style={styles.header}>
-        <div style={styles.headerTitleRow}>
+      <div className="vault-header-row">
+        <div className="vault-header-title">
           <div style={styles.iconBox}>
-            <Key size={24} color="#8b5cf6" />
+            <Key size={22} color="#8b5cf6" />
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h2 style={styles.title}>PKI Key Lifecycle Management</h2>
             <p style={styles.subtitle}>
               Decentralized Curve25519 (X25519) public keys anchored to KeyRegistry.sol
@@ -127,7 +127,7 @@ export default function KeyRegistryView({
         </div>
 
         {/* Actions */}
-        <div style={styles.headerActions}>
+        <div className="vault-header-actions">
           <button style={styles.actionBtnSecondary} onClick={onGenerateNewIdentity}>
             <PlusCircle size={14} color="#00f2fe" />
             <span>Generate New Identity</span>
@@ -144,18 +144,19 @@ export default function KeyRegistryView({
       </div>
 
       {/* Web3 / EVM Blockchain Connection Banner */}
-      <div style={styles.evmCard}>
-        <div style={styles.evmCardLeft}>
+      <div className="vault-evm-card">
+        <div className="vault-evm-left">
           <div style={{
             ...styles.evmStatusIndicator,
             background: isConnected ? "rgba(16, 185, 129, 0.2)" : "rgba(245, 158, 11, 0.2)",
-            borderColor: isConnected ? "#10b981" : "#f59e0b"
+            borderColor: isConnected ? "#10b981" : "#f59e0b",
+            flexShrink: 0
           }}>
             <Layers size={18} color={isConnected ? "#10b981" : "#f59e0b"} />
           </div>
-          <div>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div style={styles.evmHeadingRow}>
-              <span style={styles.evmTitle}>
+              <span style={styles.evmTitle} className="vault-wrap-anywhere">
                 Smart Contract: KeyRegistry.sol ({isConnected ? `${blockchainStatus.networkName} Chain #${blockchainStatus.chainId}` : "Standby / Offline"})
               </span>
               <span style={{
@@ -166,7 +167,7 @@ export default function KeyRegistryView({
                 {isConnected ? (isMetamask ? "MetaMask Live" : isReadOnly ? "Public RPC (Read-Only)" : "Local Node Live") : "Offline / Local Standby"}
               </span>
             </div>
-            <div style={styles.evmSubtext}>
+            <div style={styles.evmSubtext} className="vault-wrap-anywhere">
               Contract: <code style={styles.monoCode}>{blockchainStatus?.contractAddress || "0x5FbDB2315678afecb367f032d93F642f64180aa3"}</code>
               {explorerContractUrl && (
                 <>
@@ -189,7 +190,7 @@ export default function KeyRegistryView({
           </div>
         </div>
 
-        <div style={styles.evmCardRight}>
+        <div className="vault-evm-right">
           {!isConnected || isReadOnly ? (
             <>
               <button style={styles.connectMetaBtn} onClick={handleConnectWallet}>
@@ -229,16 +230,16 @@ export default function KeyRegistryView({
       {/* Live Contract Key Query Tool */}
       <div style={styles.queryCard}>
         <div style={styles.queryHeader}>
-          <Search size={15} color="#00f2fe" />
-          <span style={styles.queryTitle}>Live On-Chain Public Key Verifier (KeyRegistry.getPublicKey)</span>
+          <Search size={15} color="#00f2fe" style={{ flexShrink: 0 }} />
+          <span style={styles.queryTitle} className="vault-wrap-anywhere">Live On-Chain Public Key Verifier (KeyRegistry.getPublicKey)</span>
         </div>
-        <form onSubmit={handleQueryOnChainKey} style={styles.queryForm}>
+        <form onSubmit={handleQueryOnChainKey} className="vault-query-form">
           <input
             type="text"
-            placeholder="Enter EVM wallet address to verify on-chain (e.g. 0x71C8A1... or your wallet)"
+            placeholder="Enter EVM wallet address (0x...)"
             value={queryAddress}
             onChange={(e) => setQueryAddress(e.target.value)}
-            style={styles.queryInput}
+            className="vault-query-input"
           />
           <button type="submit" disabled={isQuerying} style={styles.queryBtn}>
             {isQuerying ? "Querying..." : "Query Smart Contract"}
@@ -287,7 +288,7 @@ export default function KeyRegistryView({
       </div>
 
       {/* Key Registry Grid */}
-      <div style={styles.mainGrid}>
+      <div className="vault-key-grid">
         {/* Left Col: Peers List */}
         <div style={styles.peersCol}>
           <h3 style={styles.colHeading}>Registered Personas & Keys ({Object.keys(users).length || 1})</h3>
@@ -336,18 +337,18 @@ export default function KeyRegistryView({
         </div>
 
         {/* Right Col: Deep Key Inspector */}
-        <div style={styles.inspectorCol}>
+        <div style={{ ...styles.inspectorCol, minWidth: 0 }}>
           <div style={styles.inspectorCard}>
             <div style={styles.inspectorHeader}>
-              <div style={styles.inspectAvatar}>{activeUser.avatar || "🛡️"}</div>
-              <div>
+              <div style={{ ...styles.inspectAvatar, flexShrink: 0 }}>{activeUser.avatar || "🛡️"}</div>
+              <div style={{ minWidth: 0, flex: 1 }}>
                 <h4 style={styles.inspectName}>{activeUser.name}</h4>
-                <p style={styles.inspectRole}>{activeUser.role} • EVM Address: {activeUser.wallet}</p>
+                <p style={styles.inspectRole} className="vault-wrap-anywhere">{activeUser.role} • EVM Address: {activeUser.wallet}</p>
               </div>
             </div>
 
             {/* Spec Specs Strip */}
-            <div style={styles.specsRow}>
+            <div className="vault-specs-grid">
               <div style={styles.specItem}>
                 <span style={styles.specLabel}>Algorithm</span>
                 <span style={styles.specVal}>Curve25519 (X25519)</span>
@@ -370,7 +371,7 @@ export default function KeyRegistryView({
 
             {/* Hex Dump of Public Key */}
             <div style={styles.hexSection}>
-              <div style={styles.hexHeaderRow}>
+              <div className="vault-hex-header">
                 <span style={styles.hexLabel}>Encapsulation Key (Public Key) Raw Bytes (Hex View):</span>
                 <button
                   style={styles.copyBtn}
@@ -430,14 +431,15 @@ const styles = {
     gap: "14px"
   },
   iconBox: {
-    width: "44px",
-    height: "44px",
+    width: "42px",
+    height: "42px",
     borderRadius: "12px",
     background: "rgba(139, 92, 246, 0.12)",
     border: "1px solid rgba(139, 92, 246, 0.3)",
     display: "flex",
     alignItems: "center",
-    justifyContent: "center"
+    justifyContent: "center",
+    flexShrink: 0
   },
   title: {
     fontSize: "20px",
@@ -851,19 +853,23 @@ const styles = {
     padding: "12px 14px",
     maxHeight: "320px",
     overflowY: "auto",
+    overflowX: "auto",
     fontFamily: "'JetBrains Mono', monospace",
-    fontSize: "11.5px"
+    fontSize: "11px"
   },
   hexLine: {
     lineHeight: "1.6",
     display: "flex",
-    gap: "8px"
+    gap: "8px",
+    minWidth: 0
   },
   hexOffset: {
     color: "#64748b",
-    userSelect: "none"
+    userSelect: "none",
+    flexShrink: 0
   },
   hexData: {
-    color: "#a78bfa"
+    color: "#a78bfa",
+    overflowWrap: "anywhere"
   }
 };
