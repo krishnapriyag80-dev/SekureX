@@ -2742,16 +2742,16 @@ export default function SekurexMessenger({
           deliveryConfirmed = directRes.ok;
         }
 
-        // Background non-blocking smart contract logging (with 2.5s timeout)
-        try {
-          if (sha256Digest) {
-            const targetWallet = currentSession.wallet || (recipientTarget.publicKeyBytes ? "0x" + bufferToHex(recipientTarget.publicKeyBytes.subarray(0, 20)) : "0x0000000000000000000000000000000000000002");
-            const bcPromise = blockchainService.logMessageHash(sha256Digest, targetWallet);
-            const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ logged: false, reason: "Timeout" }), 2500));
-            onChainAudit = await Promise.race([bcPromise, timeoutPromise]);
-          }
-        } catch (bcErr) {
-          console.warn("KeyRegistry.sol on-chain log notice:", bcErr);
+        // Keep normal E2EE chat fast & metadata-private (zero per-message on-chain logging).
+        // Users can still explicitly anchor any digest or file hash in Audit Trail / File Vault.
+        if (sha256Digest) {
+          onChainAudit = {
+            logged: false,
+            reason: "Off-chain E2EE message (optional manual anchor in Audit Trail)",
+            txHash: null,
+            blockNumber: null,
+            contractAddress: blockchainService.contractAddress
+          };
         }
 
         if (deliveryConfirmed && shouldAttachAvatar) {

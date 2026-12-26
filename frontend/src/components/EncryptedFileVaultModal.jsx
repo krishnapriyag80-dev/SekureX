@@ -19,7 +19,7 @@ import {
   decryptFileFrom64KBChunks,
   CHUNK_SIZE
 } from "../crypto/cryptoEngine";
-import { blockchainService } from "../services/blockchainService";
+import { blockchainService, getExplorerTxUrl } from "../services/blockchainService";
 
 const STORAGE_VAULT_KEY = "sekurex_file_vault";
 
@@ -316,8 +316,19 @@ export default function EncryptedFileVaultModal({ currentUser, onClose }) {
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px", paddingTop: "8px", borderTop: "1px solid rgba(255, 255, 255, 0.04)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                     {entry.anchoredOnChain ? (
-                      <span style={{ fontSize: "11px", color: "#10b981", display: "flex", alignItems: "center", gap: "4px", fontWeight: "700" }}>
+                      <span style={{ fontSize: "11px", color: "#10b981", display: "flex", alignItems: "center", gap: "6px", fontWeight: "700" }}>
                         <ShieldCheck size={12} /> Anchored On-Chain
+                        {entry.txHash && getExplorerTxUrl(blockchainService.status?.chainId, entry.txHash) && (
+                          <a
+                            href={getExplorerTxUrl(blockchainService.status.chainId, entry.txHash)}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: "#34d399", display: "inline-flex", alignItems: "center", gap: "2px", textDecoration: "none" }}
+                          >
+                            <span>View Tx</span>
+                            <ExternalLink size={10} />
+                          </a>
+                        )}
                       </span>
                     ) : (
                       <button

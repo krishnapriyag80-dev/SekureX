@@ -14,7 +14,7 @@ import {
   Send,
   AlertCircle
 } from "lucide-react";
-import { blockchainService } from "../services/blockchainService";
+import { blockchainService, getExplorerTxUrl } from "../services/blockchainService";
 
 export default function AuditTrailView({ conversations = {}, blockchainStatus }) {
   const [copiedHash, setCopiedHash] = useState(null);
@@ -144,6 +144,17 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
           <span style={styles.telemetryText}>
             KeyRegistry Contract: <code style={styles.monoCode}>{blockchainStatus?.contractAddress || "0x5FbDB2315678afecb367f032d93F642f64180aa3"}</code>
           </span>
+          {blockchainStatus?.explorerContractUrl && (
+            <a
+              href={blockchainStatus.explorerContractUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: "#10b981", fontSize: "11px", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "3px" }}
+            >
+              <span>Explorer</span>
+              <ExternalLink size={11} />
+            </a>
+          )}
           <span style={styles.netPill}>
             {isConnected ? `${blockchainStatus.networkName} (Chain #${blockchainStatus.chainId})` : "Local Node Standby"}
           </span>
@@ -268,7 +279,7 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
                 No Cryptographic Audit Records Yet
               </div>
               <div style={{ fontSize: "12px", maxWidth: "420px", margin: "0 auto" }}>
-                Send end-to-end end-to-end encrypted messages to your contacts. Their cryptographic SHA-256 digests will automatically be recorded here and anchored to KeyRegistry.sol.
+                Send end-to-end encrypted messages to your contacts. Their cryptographic SHA-256 digests are recorded locally here and can be anchored explicitly to KeyRegistry.sol.
               </div>
             </div>
           ) : (
@@ -319,7 +330,17 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
                           <span style={styles.networkTag}>{blockchainStatus?.networkName || "KeyRegistry.sol"}</span>
                         </div>
                         <span style={styles.txSnippet}>
-                          Tx: {(onChain.txHash || "0x8f2a...124c").slice(0, 14)}...
+                          Tx: {(onChain.txHash || "").slice(0, 14)}...
+                          {onChain.txHash && getExplorerTxUrl(blockchainStatus?.chainId, onChain.txHash) && (
+                            <a
+                              href={getExplorerTxUrl(blockchainStatus.chainId, onChain.txHash)}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: "#10b981", marginLeft: "6px", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "2px" }}
+                            >
+                              <ExternalLink size={10} />
+                            </a>
+                          )}
                         </span>
                       </>
                     ) : (

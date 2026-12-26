@@ -107,7 +107,8 @@ export default function KeyRegistryView({
 
   const isConnected = blockchainStatus?.connected;
   const isMetamask = blockchainStatus?.mode === "metamask";
-  const isLocal = blockchainStatus?.mode === "localhost";
+  const isReadOnly = blockchainStatus?.mode === "readonly";
+  const explorerContractUrl = blockchainStatus?.explorerContractUrl;
 
   return (
     <div style={styles.container} className="animate-slide-up">
@@ -162,11 +163,25 @@ export default function KeyRegistryView({
                 background: isConnected ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
                 color: isConnected ? "#10b981" : "#f59e0b"
               }}>
-                {isConnected ? (isMetamask ? "MetaMask Live" : "Local Node Live") : "Offline / Local Standby"}
+                {isConnected ? (isMetamask ? "MetaMask Live" : isReadOnly ? "Public RPC (Read-Only)" : "Local Node Live") : "Offline / Local Standby"}
               </span>
             </div>
             <div style={styles.evmSubtext}>
               Contract: <code style={styles.monoCode}>{blockchainStatus?.contractAddress || "0x5FbDB2315678afecb367f032d93F642f64180aa3"}</code>
+              {explorerContractUrl && (
+                <>
+                  {" "}
+                  <a
+                    href={explorerContractUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: "#10b981", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "3px", marginLeft: "4px" }}
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink size={11} />
+                  </a>
+                </>
+              )}
               {blockchainStatus?.account && (
                 <> • Connected Signer: <code style={styles.monoCode}>{blockchainStatus.account.slice(0, 8)}...{blockchainStatus.account.slice(-6)}</code></>
               )}
@@ -175,16 +190,24 @@ export default function KeyRegistryView({
         </div>
 
         <div style={styles.evmCardRight}>
-          {!isConnected ? (
+          {!isConnected || isReadOnly ? (
             <>
               <button style={styles.connectMetaBtn} onClick={handleConnectWallet}>
                 <Wallet size={13} />
-                <span>Connect MetaMask</span>
+                <span>{isReadOnly ? "Connect Wallet to Write" : "Connect MetaMask"}</span>
               </button>
-              <button style={styles.connectLocalBtn} onClick={handleConnectLocal} title="Connect to local Hardhat node on port 8545">
-                <Network size={13} />
-                <span>Connect Local Node (8545)</span>
-              </button>
+              {!isReadOnly && (
+                <button style={styles.connectLocalBtn} onClick={handleConnectLocal} title="Connect to local Hardhat node on port 8545">
+                  <Network size={13} />
+                  <span>Connect Local Node (8545)</span>
+                </button>
+              )}
+              {isReadOnly && (
+                <button style={styles.refreshBtn} onClick={() => blockchainService.init()}>
+                  <RefreshCw size={13} />
+                  <span>Refresh RPC</span>
+                </button>
+              )}
             </>
           ) : (
             <>

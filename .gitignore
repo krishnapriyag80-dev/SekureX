@@ -1,4 +1,4 @@
-﻿__pycache__/
+__pycache__/
 *.py[cod]
 *$py.class
 *.db
@@ -16,3 +16,6 @@ build/
 android-sdk/
 *.apk
 *.exe
+.env
+.env.*
+!.env.example

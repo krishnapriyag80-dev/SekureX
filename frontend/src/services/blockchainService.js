@@ -11,20 +11,57 @@ import keyRegistryConfig from "../contracts/KeyRegistry.json";
 // Default localhost RPC URL (Hardhat / Anvil node)
 const DEFAULT_LOCAL_RPC = "http://127.0.0.1:8545";
 
+const PUBLIC_NETWORKS = {
+  80002: {
+    name: "Polygon Amoy",
+    rpcUrls: [
+      "https://polygon-amoy-bor-rpc.publicnode.com",
+      "https://polygon-amoy.drpc.org",
+      "https://rpc-amoy.polygon.technology"
+    ],
+    explorer: "https://amoy.polygonscan.com"
+  },
+  11155111: {
+    name: "Sepolia",
+    rpcUrls: ["https://ethereum-sepolia-rpc.publicnode.com"],
+    explorer: "https://sepolia.etherscan.io"
+  },
+  137: {
+    name: "Polygon Mainnet",
+    rpcUrls: ["https://polygon-rpc.com"],
+    explorer: "https://polygonscan.com"
+  }
+};
+
+export function getExplorerAddressUrl(chainId, address) {
+  const net = PUBLIC_NETWORKS[Number(chainId)];
+  if (!net || !address) return null;
+  return `${net.explorer}/address/${address}`;
+}
+
+export function getExplorerTxUrl(chainId, txHash) {
+  const net = PUBLIC_NETWORKS[Number(chainId)];
+  if (!net || !txHash) return null;
+  return `${net.explorer}/tx/${txHash}`;
+}
+
 class BlockchainService {
   constructor() {
     this.provider = null;
     this.signer = null;
     this.contract = null;
     this.contractAddress = keyRegistryConfig.address;
+    this.configuredChainId = Number(keyRegistryConfig.chainId || 31337);
     this.abi = keyRegistryConfig.abi;
     this.status = {
       connected: false,
-      mode: "offline", // 'metamask' | 'localhost' | 'offline'
+      readOnly: false,
+      mode: "offline", // 'metamask' | 'readonly' | 'localhost' | 'offline'
       networkName: "None",
       chainId: null,
       account: null,
       contractAddress: this.contractAddress,
+      explorerContractUrl: getExplorerAddressUrl(this.configuredChainId, this.contractAddress),
       error: null
     };
     this.listeners = new Set();
@@ -83,21 +120,73 @@ class BlockchainService {
 
           this.status = {
             connected: true,
+            readOnly: accounts.length === 0,
             mode: "metamask",
             networkName: netName,
             chainId: cId,
             account: accounts[0] || null,
             contractAddress: this.contractAddress,
+            explorerContractUrl: getExplorerAddressUrl(cId, this.contractAddress),
             error: null
           };
           this._notify();
           return this.status;
         } catch (metamaskErr) {
-          console.warn("MetaMask available but failed to init, attempting local node:", metamaskErr.message);
+          console.warn("MetaMask available but failed to init, attempting fallback RPC:", metamaskErr.message);
         }
       }
 
-      // 2. Try Localhost Hardhat Node (http://127.0.0.1:8545)
+      // 2. Public Read-Only RPC Fallback (tries multiple RPCs; works on Android APK & laptops without MetaMask)
+      const publicNet = PUBLIC_NETWORKS[this.configuredChainId];
+      if (publicNet) {
+        let lastRpcErr = null;
+        for (const rpcUrl of publicNet.rpcUrls) {
+          try {
+            const readProvider = new JsonRpcProvider(rpcUrl, this.configuredChainId, {
+              staticNetwork: true
+            });
+            // Quick non-blocking reachability check (6s timeout)
+            await Promise.race([
+              readProvider.getBlockNumber(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error("RPC timeout")), 6000))
+            ]);
+            this.provider = readProvider;
+            this.signer = null;
+            this.contract = new Contract(this.contractAddress, this.abi, readProvider);
+
+            this.status = {
+              connected: true,
+              readOnly: true,
+              mode: "readonly",
+              networkName: `${publicNet.name} (Read-Only)`,
+              chainId: this.configuredChainId,
+              account: null,
+              contractAddress: this.contractAddress,
+              explorerContractUrl: getExplorerAddressUrl(this.configuredChainId, this.contractAddress),
+              error: null
+            };
+            this._notify();
+            return this.status;
+          } catch (rpcErr) {
+            lastRpcErr = rpcErr;
+          }
+        }
+        this.status = {
+          connected: false,
+          readOnly: true,
+          mode: "offline",
+          networkName: publicNet.name,
+          chainId: this.configuredChainId,
+          account: null,
+          contractAddress: this.contractAddress,
+          explorerContractUrl: getExplorerAddressUrl(this.configuredChainId, this.contractAddress),
+          error: `Public RPC unreachable (${lastRpcErr?.message || "timeout"})`
+        };
+        this._notify();
+        return this.status;
+      }
+
+      // 3. Localhost Hardhat Node fallback (when KeyRegistry.json points to chainId 31337)
       try {
         const localProvider = new JsonRpcProvider(DEFAULT_LOCAL_RPC);
         const network = await localProvider.getNetwork();
@@ -110,11 +199,13 @@ class BlockchainService {
 
         this.status = {
           connected: true,
+          readOnly: false,
           mode: "localhost",
           networkName: "Localhost (Hardhat/Anvil)",
           chainId: Number(network.chainId),
           account,
           contractAddress: this.contractAddress,
+          explorerContractUrl: null,
           error: null
         };
         this._notify();
@@ -123,11 +214,13 @@ class BlockchainService {
         // Node not running
         this.status = {
           connected: false,
+          readOnly: false,
           mode: "offline",
           networkName: "Offline",
           chainId: null,
           account: null,
           contractAddress: this.contractAddress,
+          explorerContractUrl: null,
           error: "EVM node not detected on localhost:8545 or MetaMask"
         };
         this._notify();
@@ -184,7 +277,10 @@ class BlockchainService {
               chainId: amoyChainIdHex,
               chainName: "Polygon Amoy Testnet",
               nativeCurrency: { name: "MATIC", symbol: "MATIC", decimals: 18 },
-              rpcUrls: ["https://rpc-amoy.polygon.technology"],
+              rpcUrls: [
+                "https://polygon-amoy-bor-rpc.publicnode.com",
+                "https://polygon-amoy.drpc.org"
+              ],
               blockExplorerUrls: ["https://amoy.polygonscan.com/"]
             }
           ]

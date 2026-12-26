@@ -10,15 +10,35 @@ async function main() {
   const [deployer, aliceSigner, bobSigner, carolSigner] = await hre.ethers.getSigners();
   console.log("Deployer address:", deployer.address);
 
+  const network = await hre.ethers.provider.getNetwork();
+  console.log("Network Name:", network.name, "| Chain ID:", network.chainId.toString());
+
   const KeyRegistry = await hre.ethers.getContractFactory("KeyRegistry");
-  const keyRegistry = await KeyRegistry.deploy();
+  let overrides = {};
+  if (Number(network.chainId) === 80002) {
+    const feeData = await hre.ethers.provider.getFeeData();
+    const minTip = hre.ethers.parseUnits("40", "gwei");
+    const tip = feeData.maxPriorityFeePerGas && feeData.maxPriorityFeePerGas > minTip
+      ? feeData.maxPriorityFeePerGas
+      : minTip;
+    const minMaxFee = hre.ethers.parseUnits("100", "gwei");
+    const maxFee = feeData.maxFeePerGas && feeData.maxFeePerGas > minMaxFee
+      ? feeData.maxFeePerGas
+      : minMaxFee;
+    const nonce = await hre.ethers.provider.getTransactionCount(deployer.address, "latest");
+    overrides = { maxPriorityFeePerGas: tip, maxFeePerGas: maxFee, nonce };
+    console.log("Using Amoy EIP-1559 overrides | nonce:", nonce, "| tip:", hre.ethers.formatUnits(tip, "gwei"), "gwei | maxFee:", hre.ethers.formatUnits(maxFee, "gwei"), "gwei");
+  }
+
+  const keyRegistry = await KeyRegistry.deploy(overrides);
+  const deployTx = keyRegistry.deploymentTransaction();
+  if (deployTx?.hash) {
+    console.log("Broadcasted Tx Hash:", deployTx.hash);
+  }
   await keyRegistry.waitForDeployment();
 
   const contractAddress = await keyRegistry.getAddress();
   console.log(">>> KeyRegistry deployed successfully to:", contractAddress);
-
-  const network = await hre.ethers.provider.getNetwork();
-  console.log("Network Name:", network.name, "| Chain ID:", network.chainId.toString());
 
   // Extract artifact ABI
   const artifactPath = path.join(__dirname, "../artifacts/contracts/KeyRegistry.sol/KeyRegistry.json");

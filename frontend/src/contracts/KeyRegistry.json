@@ -1,8 +1,8 @@
 {
-  "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-  "chainId": 31337,
-  "deployedAt": "2026-10-24T10:11:52.108Z",
-  "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "address": "0x427535F0fc4F22416736603Fb33de56bC3579eF5",
+  "chainId": 80002,
+  "deployedAt": "2026-12-26T04:05:02.328Z",
+  "deployer": "0xdc70779612B423574e977e512e432991da8C0e79",
   "abi": [
     {
       "anonymous": false,
