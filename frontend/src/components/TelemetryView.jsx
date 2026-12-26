@@ -161,7 +161,7 @@ export default function TelemetryView({ relayStatus, blockchainStatus }) {
           </div>
           <div style={styles.specRow}>
             <div style={styles.specDot} />
-            <span style={styles.specName}>Ephemeral Ephemeral Public Key</span>
+            <span style={styles.specName}>Ephemeral Public Key</span>
             <span style={styles.specValueMono}>32 Bytes (Fresh Diffie-Hellman Key per Envelope)</span>
           </div>
           <div style={styles.specRow}>

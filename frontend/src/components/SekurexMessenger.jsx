@@ -6513,10 +6513,10 @@ export default function SekurexMessenger({
                         </div>
                         <div>
                           <h4 style={{ fontSize: "15px", fontWeight: "800", color: "#ffffff" }}>
-                            Dual-Relay Ingress/Egress Architecture
+                            2-Relay Active Failover Architecture
                           </h4>
                           <p style={{ fontSize: "11px", color: "#94a3b8" }}>
-                            Session-Equivalent IP Decoupling with Sub-50ms WebSocket Speed
+                            Zero-Knowledge Blind Mailboxes with Automatic Failover & Burn-on-Fetch
                           </p>
                         </div>
                       </div>
@@ -6542,11 +6542,11 @@ export default function SekurexMessenger({
                             background: wsConnected ? "#10b981" : "#fbbf24"
                           }}
                         />
-                        {wsConnected ? "WebSocket Stream (< 20ms)" : "Polling Fallback"}
+                        {wsConnected ? "WebSocket Live" : "Polling Fallback"}
                       </div>
                     </div>
 
-                    {/* Visual Routing Hops */}
+                    {/* Honest Active Failover Topology */}
                     <div
                       style={{
                         display: "grid",
@@ -6556,28 +6556,28 @@ export default function SekurexMessenger({
                       }}
                     >
                       <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
-                        <div style={{ fontSize: "10.5px", color: "#18c973", fontWeight: "700" }}>SENDER (YOU)</div>
+                        <div style={{ fontSize: "10.5px", color: "#18c973", fontWeight: "700" }}>DEVICE (E2EE)</div>
                         <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>Local Enclave</div>
-                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Curve25519 (X25519) Key Exchange</div>
+                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>X25519 Double Ratchet v3</div>
                       </div>
 
                       <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(24, 201, 115, 0.25)" }}>
-                        <div style={{ fontSize: "10.5px", color: "#10b981", fontWeight: "700" }}>HOP 1: INGRESS RELAY</div>
-                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>IP Stripping Node</div>
-                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Sender IP Severed</div>
+                        <div style={{ fontSize: "10.5px", color: "#10b981", fontWeight: "700" }}>RELAY #1 (PRIMARY)</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>sekurex.onrender.com</div>
+                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Blind Queue • Burn-on-Fetch</div>
                       </div>
 
                       <div style={{ background: "#0a131f", padding: "14px", borderRadius: "12px", border: "1px solid rgba(24, 201, 115, 0.25)" }}>
-                        <div style={{ fontSize: "10.5px", color: "#38bdf8", fontWeight: "700" }}>HOP 2: EGRESS RELAY</div>
-                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>Blinded Mailbox</div>
-                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Instant WebSocket Push</div>
+                        <div style={{ fontSize: "10.5px", color: "#4ade80", fontWeight: "700" }}>RELAY #2 (BACKUP)</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", marginTop: "4px" }}>sekurex-relay-2.onrender.com</div>
+                        <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>Auto-Failover • Parallel Poll</div>
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11.5px", color: "#94a3b8" }}>
-                      <span>Zero-Server Plaintext: <strong style={{ color: "#10b981" }}>Guaranteed</strong></span>
-                      <span>Benchmark Latency: <strong style={{ color: "#18c973" }}>14.2ms</strong> (vs Session 3,500ms)</span>
-                      <span>Delivery Loss Rate: <strong style={{ color: "#10b981" }}>0.00%</strong></span>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11.5px", color: "#94a3b8", flexWrap: "wrap", gap: "8px" }}>
+                      <span>Relay Plaintext: <strong style={{ color: "#10b981" }}>Zero</strong></span>
+                      <span>IP Anonymity: <strong style={{ color: "#fbbf24" }}>Not Onion-Routed (use Orbot/Tor)</strong></span>
+                      <span>Custom / Hotspot Relay: <strong style={{ color: "#10b981" }}>Supported</strong></span>
                     </div>
                   </div>
 
@@ -6594,17 +6594,17 @@ export default function SekurexMessenger({
 
                   <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                     <div style={{ background: "#0d1624", padding: "16px", borderRadius: "12px" }}>
-                      <h4 style={{ fontSize: "14px", fontWeight: "700", marginBottom: "6px" }}>Export Encrypted Backup</h4>
+                      <h4 style={{ fontSize: "14px", fontWeight: "700", marginBottom: "6px" }}>Export Encrypted Full Backup (.sekurex)</h4>
                       <p style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "12px" }}>
-                        Downloads an encrypted `.sekurexbackup` JSON bundle containing your conversations, contacts, and public keys.
+                        Creates a password-encrypted AES-256-GCM backup file containing your account key, contacts, and all messages for safe restore after reinstalling.
                       </p>
                       <button
+                        type="button"
                         onClick={() => {
-                          const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(messagesBySession));
-                          const dlAnchor = document.createElement("a");
-                          dlAnchor.setAttribute("href", dataStr);
-                          dlAnchor.setAttribute("download", `sekurex_backup_${Date.now()}.json`);
-                          dlAnchor.click();
+                          setShowPrivacyVault(false);
+                          setIsAppMenuOpen(true);
+                          setLeftMenuExpanded((p) => ({ ...p, account: true }));
+                          setShowBackupExport(true);
                         }}
                         style={{
                           background: "#18c973",
@@ -6621,7 +6621,7 @@ export default function SekurexMessenger({
                         }}
                       >
                         <Download size={14} />
-                        Export .sekurexbackup
+                        Export .sekurex backup
                       </button>
                     </div>
 
