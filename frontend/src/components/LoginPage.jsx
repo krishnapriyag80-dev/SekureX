@@ -408,6 +408,9 @@ export default function LoginPage({
             </>
           )}
         </div>
+        <div style={{ fontSize: "11px", color: "#64748b", textAlign: "center", marginTop: "8px", lineHeight: 1.4 }}>
+          Reinstalled the app? Use <strong>Restore</strong> with your <code>.sekurex</code> backup or Recovery Key.
+        </div>
       </div>
 
       {/* Right-Side Privacy & Info Drawer */}

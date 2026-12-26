@@ -18,7 +18,7 @@ import MobileAppInstallModal from "./components/MobileAppInstallModal";
 const RELAY_BASE_URL = getRelayBaseUrl();
 
 export default function App() {
-  const [authState, setAuthState] = useState("register");
+  const [authState, setAuthState] = useState("login");
   const [registerInitialScreen, setRegisterInitialScreen] = useState("create");
   const [registeredProfile, setRegisteredProfile] = useState(null);
   const [loginSuccessNotice, setLoginSuccessNotice] = useState("");
@@ -45,8 +45,8 @@ export default function App() {
     return () => window.removeEventListener("beforeinstallprompt", handlePrompt);
   }, []);
 
-  // Always open on Create Account first (with Log in at the bottom), per user preference.
-  // Cache any existing profile so Log in works seamlessly when tapped.
+  // Always open on Log in first (with Create account & Restore at the bottom).
+  // Cache any existing profile so Log in works immediately when present.
   useEffect(() => {
     try {
       const stored = localStorage.getItem("sekurex_sovereign_profiles");
@@ -57,7 +57,7 @@ export default function App() {
         }
       }
     } catch {}
-    setAuthState("register");
+    setAuthState("login");
   }, []);
 
   // Authentication & Onboarding Lifecycle Handlers

@@ -790,10 +790,11 @@ export default function SekurexMessenger({
     } catch {}
   }, [myQueueId, networkVersion]);
 
-  // Keep receipt & reaction helpers in live refs so WebSocket/polling closures never go stale
+  // Keep receipt, reaction & delete helpers in live refs so WebSocket/polling closures never go stale
   const applyIncomingReceiptRef = useRef(null);
   const sendSilentReceiptRef = useRef(null);
   const applyIncomingReactionRef = useRef(null);
+  const applyIncomingDeleteRef = useRef(null);
 
   // Live Multi-Relay Concurrent WebSocket Streams (< 50ms Delivery) with Independent Auto-Reconnect
   useEffect(() => {
@@ -923,6 +924,18 @@ export default function SekurexMessenger({
                         parsed.senderId || envelope.sender_id,
                         incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
                         parsed.reactionUpdate
+                      );
+                      return;
+                    }
+                    if (parsed.deleteMessage) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 delete spoofing attempt");
+                        return;
+                      }
+                      applyIncomingDeleteRef.current?.(
+                        parsed.senderId || envelope.sender_id,
+                        incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
+                        parsed.deleteMessage
                       );
                       return;
                     }
@@ -1316,6 +1329,18 @@ export default function SekurexMessenger({
                         parsed.senderId,
                         incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
                         parsed.reactionUpdate
+                      );
+                      continue;
+                    }
+                    if (parsed.deleteMessage) {
+                      if (!decMeta.authenticated) {
+                        console.warn("Blocked unauthenticated v2 delete spoofing attempt");
+                        continue;
+                      }
+                      applyIncomingDeleteRef.current?.(
+                        parsed.senderId,
+                        incomingSenderPublicKeyHex || parsed.senderPublicKeyHex || null,
+                        parsed.deleteMessage
                       );
                       continue;
                     }
@@ -1723,7 +1748,7 @@ export default function SekurexMessenger({
       if (!list || list.length === 0) return prev;
       let changed = false;
       const updated = list.map((m) => {
-        if (!m.isOutgoing || !idSet.has(m.id)) return m;
+        if (!m.isOutgoing || (!idSet.has(m.id) && !(m.remoteId && idSet.has(m.remoteId)))) return m;
         if (m.status === "read" && nextStatus !== "read") return m;
         if (m.status === nextStatus) return m;
         changed = true;
@@ -1861,12 +1886,76 @@ export default function SekurexMessenger({
     }
   }, [currentUser, defaultSovereignId, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
 
+  // Apply incoming authenticated "Delete for Everyone" instruction from peer/group member
+  const applyIncomingDelete = useCallback((senderId, senderPubHex, deleteMessage) => {
+    if (!deleteMessage || !deleteMessage.msgId) return;
+    const { msgId, groupId } = deleteMessage;
+    const targetSession = groupId
+      ? sessionsRef.current.find((s) => s.isGroup && s.sovereignId === groupId)
+      : findMatchingSession(sessionsRef.current, senderId, senderPubHex);
+    if (!targetSession) return;
+    setMessagesBySession((prev) => {
+      const list = prev[targetSession.id];
+      if (!list || list.length === 0) return prev;
+      const filtered = list.filter((m) => m.remoteId !== msgId && m.id !== msgId);
+      if (filtered.length === list.length) return prev;
+      return { ...prev, [targetSession.id]: filtered };
+    });
+  }, [findMatchingSession]);
+
+  // Send silent encrypted "Delete for Everyone" control envelope over Authenticated Double Ratchet v3
+  const sendSilentDelete = useCallback(async (sessionObj, targetMsgId) => {
+    if (!sessionObj || !targetMsgId || !currentUser?.privateKeyBytes || !myPublicKeyHex) return;
+    const targets = sessionObj.isGroup
+      ? (sessionObj.members || []).filter((m) => {
+          const mHex = (m?.publicKeyHex || "").toLowerCase();
+          return (mHex.length === 64 || m?.publicKeyBase64) && mHex !== myPublicKeyHex.toLowerCase();
+        })
+      : [sessionObj];
+
+    const payload = {
+      type: "delete",
+      senderId: defaultSovereignId,
+      senderPublicKeyHex: myPublicKeyHex,
+      timestamp: new Date().toISOString(),
+      deleteMessage: {
+        msgId: targetMsgId,
+        ...(sessionObj.isGroup ? { groupId: sessionObj.sovereignId } : {})
+      }
+    };
+    const raw = JSON.stringify(payload);
+
+    for (const peer of targets) {
+      try {
+        let peerPkB64 = peer.publicKeyBase64;
+        if (!peerPkB64 && peer.publicKeyHex?.length === 64) {
+          peerPkB64 = bufferToBase64(hexToBuffer(peer.publicKeyHex));
+        }
+        if (!peerPkB64) continue;
+        const peerPkBytes = base64ToBuffer(peerPkB64);
+        const peerKeyHex = bufferToHex(peerPkBytes);
+        const existingRatchet = getPeerRatchetState(peerKeyHex);
+        const drOut = ratchetEncryptMessage(
+          currentUser.privateKeyBytes,
+          myPublicKeyHex,
+          peerPkBytes,
+          existingRatchet,
+          raw
+        );
+        savePeerRatchetState(peerKeyHex, drOut.nextState);
+        const targetQueueId = drOut.envelope.queue_id || deriveQueueId(peerPkBytes);
+        await relayPool.depositEnvelope(targetQueueId, drOut.envelope.cipher_blob, 86400);
+      } catch {}
+    }
+  }, [currentUser, defaultSovereignId, myPublicKeyHex, getPeerRatchetState, savePeerRatchetState]);
+
   // Keep live refs synced for WebSocket & HTTP poll handlers
   useEffect(() => {
     applyIncomingReceiptRef.current = applyIncomingReceipt;
     sendSilentReceiptRef.current = sendSilentReceipt;
     applyIncomingReactionRef.current = applyIncomingReaction;
-  }, [applyIncomingReceipt, sendSilentReceipt, applyIncomingReaction]);
+    applyIncomingDeleteRef.current = applyIncomingDelete;
+  }, [applyIncomingReceipt, sendSilentReceipt, applyIncomingReaction, applyIncomingDelete]);
 
   // Automatically clear unread & emit read receipts whenever a chat is actively viewed
   useEffect(() => {
@@ -2686,39 +2775,35 @@ export default function SekurexMessenger({
     const oldDeviceId = oldVideoTracks[0]?.getSettings?.()?.deviceId || "";
 
     try {
-      // 1. Discover physical video devices before closing current stream
-      let targetDeviceId = "";
+      // 1. Discover ALL physical video devices before releasing current sensor
+      let altDeviceIds = [];
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
-        const videoInputs = devices.filter((d) => d.kind === "videoinput");
-        if (videoInputs.length > 1) {
-          const backMatch = videoInputs.find((d) => /back|rear|environment/i.test(d.label));
-          const frontMatch = videoInputs.find((d) => /front|user|selfie/i.test(d.label));
-          if (nextFacing === "environment" && backMatch) {
-            targetDeviceId = backMatch.deviceId;
-          } else if (nextFacing === "user" && frontMatch) {
-            targetDeviceId = frontMatch.deviceId;
-          } else {
-            const other = videoInputs.find((d) => d.deviceId !== oldDeviceId);
-            if (other) targetDeviceId = other.deviceId;
-          }
-        }
+        const videoInputs = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+        const others = videoInputs.filter((d) => d.deviceId !== oldDeviceId);
+        const matchRe = nextFacing === "environment" ? /back|rear|environment/i : /front|user|selfie/i;
+        others.sort((a, b) => {
+          const aMatch = matchRe.test(a.label || "") ? 0 : 1;
+          const bMatch = matchRe.test(b.label || "") ? 0 : 1;
+          return aMatch - bMatch;
+        });
+        altDeviceIds = others.map((d) => d.deviceId);
       } catch {}
 
-      // 2. Release current camera FIRST so Android Camera2 HAL unlocks the other sensor
+      // 2. Release current camera FIRST and give Android Camera2 HAL 350ms to unlock sensor
       oldVideoTracks.forEach((t) => {
         try { t.stop(); } catch {}
       });
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 350));
 
-      // 3. Open the target camera with progressive fallbacks
+      // 3. Try target facingMode first, then every alternate sensor ID (works across Samsung/Xiaomi/Realme/Pixel)
       let newCamStream = null;
-      const attempts = [];
-      if (targetDeviceId) {
-        attempts.push({ video: { deviceId: { exact: targetDeviceId } }, audio: false });
-      }
-      attempts.push({ video: { facingMode: { ideal: nextFacing } }, audio: false });
-      attempts.push({ video: { facingMode: nextFacing }, audio: false });
+      const attempts = [
+        { video: { facingMode: { exact: nextFacing } }, audio: false },
+        { video: { facingMode: nextFacing }, audio: false },
+        { video: { facingMode: { ideal: nextFacing } }, audio: false },
+        ...altDeviceIds.map((id) => ({ video: { deviceId: { exact: id } }, audio: false }))
+      ];
 
       let lastErr = null;
       for (const constraints of attempts) {
@@ -3108,11 +3193,15 @@ export default function SekurexMessenger({
         sha256Digest = encrypted.meta?.sha256Hash || "";
 
         // Multi-Node Swarm Dispatch (await real cloud delivery)
+        // Relay returns status="delivered" when pushed directly to recipient's open in-app WebSocket -> grey ✓✓ immediately!
+        // Returns status="queued" when recipient is outside the app / offline -> single ✓ until fetched.
         const targetQueueId = encrypted.queue_id || deriveQueueId(recipientTarget.publicKeyBytes || recipientTarget.publicKey);
         let deliveryConfirmed = false;
+        let deliveredToOpenApp = false;
         try {
           const depositRes = await relayPool.depositEnvelope(targetQueueId, encrypted.cipher_blob);
           deliveryConfirmed = !!depositRes?.success;
+          deliveredToOpenApp = depositRes?.data?.status === "delivered";
         } catch (poolErr) {
           console.warn("Relay swarm pool dispatch warning:", poolErr);
           const directRes = await fetch(`${getBaseUrl()}/api/v2/blind/deposit`, {
@@ -3125,6 +3214,12 @@ export default function SekurexMessenger({
             })
           });
           deliveryConfirmed = directRes.ok;
+          if (directRes.ok) {
+            try {
+              const directData = await directRes.json();
+              deliveredToOpenApp = directData?.status === "delivered";
+            } catch {}
+          }
         }
 
         // Keep normal E2EE chat fast & metadata-private (zero per-message on-chain logging).
@@ -3153,7 +3248,11 @@ export default function SekurexMessenger({
                 ? {
                     ...m,
                     status: deliveryConfirmed
-                      ? (m.status === "read" || m.status === "delivered_peer" ? m.status : "sent")
+                      ? (m.status === "read"
+                          ? "read"
+                          : (m.status === "delivered_peer" || deliveredToOpenApp)
+                            ? "delivered_peer"
+                            : "sent")
                       : "failed",
                     meta: {
                       ...m.meta,
@@ -3246,8 +3345,16 @@ export default function SekurexMessenger({
     setShowRightInfoDrawer(false);
   };
 
-  // Delete message (Delete for Everyone)
+  // Delete message (for outgoing messages, also deletes on the other device via encrypted Delete for Everyone)
   const handleDeleteMessage = (msgId) => {
+    if (!activeSession) return;
+    const targetMsg = (messagesBySession[activeSession.id] || []).find((m) => m.id === msgId);
+    if (!targetMsg) return;
+    const deleteEverywhere = targetMsg.isOutgoing && window.confirm("Delete this message for everyone?");
+    if (targetMsg.isOutgoing && !deleteEverywhere) {
+      // Allow removing just for me if they clicked Cancel on Delete for Everyone? No, Cancel keeps the message safely.
+      return;
+    }
     setMessagesBySession((prev) => {
       const list = prev[activeSession.id] || [];
       return {
@@ -3255,6 +3362,9 @@ export default function SekurexMessenger({
         [activeSession.id]: list.filter((m) => m.id !== msgId)
       };
     });
+    if (deleteEverywhere) {
+      sendSilentDelete(activeSession, targetMsg.remoteId || targetMsg.id);
+    }
   };
 
   // Handle Encrypted Multi-Photo / File Upload sequentially (prevents mobile lag & dropped photos)
