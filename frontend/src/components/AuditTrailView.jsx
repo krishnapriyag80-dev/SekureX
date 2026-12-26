@@ -284,7 +284,7 @@ export default function AuditTrailView({ conversations = {}, blockchainStatus })
             </div>
           ) : (
             filteredEntries.map((entry, idx) => {
-              const hash = entry.meta?.sha256Hash || (entry.id ? `0x${entry.id.replace(/[^a-f0-9]/gi, "").padEnd(64, "0").slice(0, 64)}` : "0x7a8e...");
+              const hash = entry.meta?.sha256Hash || (entry.id != null ? `0x${String(entry.id).replace(/[^a-f0-9]/gi, "").padEnd(64, "0").slice(0, 64)}` : "0x7a8e...");
               const onChain = entry.meta?.onChainAudit || {};
               const isLogged = onChain.logged === true;
               const isVerifying = verifyingMap[hash];
