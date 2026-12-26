@@ -5837,7 +5837,7 @@ export default function SekurexMessenger({
                             msg.status === "failed"
                               ? "#fca5a5"
                               : msg.status === "read"
-                              ? "#38bdf8"
+                              ? "#4ade80"
                               : "rgba(255,255,255,0.68)",
                           display: "flex",
                           alignItems: "center"

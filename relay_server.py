@@ -92,14 +92,16 @@ class QueueConnectionManager:
         return bool(self.active_queues.get(clean_qid))
 
     async def push_to_queue(self, queue_id: str, payload: dict) -> bool:
-        """Pushes data immediately to recipient's active WebSocket connection."""
+        """Pushes data immediately to recipient's active WebSocket connection.
+        Uses a short 3s send timeout so silently dropped mobile sockets fall back
+        quickly to SQLite ephemeral storage (showing sender a single tick ✓)."""
         clean_qid = queue_id.strip().lower()
         delivered = False
         if clean_qid in self.active_queues:
             to_remove = []
             for ws in list(self.active_queues[clean_qid]):
                 try:
-                    await ws.send_json(payload)
+                    await asyncio.wait_for(ws.send_json(payload), timeout=3.0)
                     delivered = True
                 except Exception:
                     to_remove.append(ws)
